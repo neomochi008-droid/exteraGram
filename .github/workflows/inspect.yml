@@ -1,0 +1,64 @@
+name: Quick Inspect Icon & Auto-Fetch Hooks
+
+on:
+  workflow_dispatch:
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository (fast, no submodules)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          submodules: false
+
+      - name: Inspect AndroidManifest launcher icons & AppIcon switcher
+        run: |
+          python3 - <<'PY'
+          import os, glob, re
+
+          out = ["### OriNGram Icon & Auto-Sync Inspect", ""]
+
+          # 1. AndroidManifest.xml launcher icons & activity-alias
+          manifests = glob.glob("TMessagesProj/src/main/AndroidManifest.xml") + glob.glob("TMessagesProj/config/**/AndroidManifest.xml", recursive=True)
+          out.append("#### 1. `AndroidManifest.xml` icon & aliases")
+          for mf in manifests[:3]:
+              lines = open(mf, encoding="utf-8", errors="ignore").read().splitlines()
+              hits = [f"{i+1}: {l.strip()[:160]}" for i, l in enumerate(lines) if any(k in l for k in ["android:icon=", "android:roundIcon=", "activity-alias", "LauncherIcon", "DefaultIcon", "extera"])]
+              if hits:
+                  out.append(f"**`{mf}`**\n```xml\n" + "\n".join(hits[:25]) + "\n```")
+
+          # 2. All drawable/mipmap files with icon / foreground / round / adaptive
+          out.append("#### 2. Adaptive / Default Icon Files")
+          icon_files = sorted(
+              glob.glob("TMessagesProj/src/main/res/drawable*/*ic_launcher*") +
+              glob.glob("TMessagesProj/src/main/res/drawable*/*foreground*") +
+              glob.glob("TMessagesProj/src/main/res/drawable*/*round*") +
+              glob.glob("TMessagesProj/src/main/res/mipmap-*/*") +
+              glob.glob("TMessagesProj/src/main/res/drawable-anydpi*/*")
+          )
+          out.append("```\n" + "\n".join(icon_files[:45]) + "\n```")
+
+          # 3. LauncherIconController / AppIcon files
+          out.append("#### 3. AppIcon Switcher Classes")
+          ai_files = sorted(glob.glob("TMessagesProj/src/main/java/**/*LauncherIcon*.java", recursive=True) + glob.glob("TMessagesProj/src/main/java/**/*AppIcon*.java", recursive=True) + glob.glob("TMessagesProj/src/main/java/**/*Icon*.kt", recursive=True))
+          out.append("\n".join(f"- `{p}`" for p in ai_files[:15]) if ai_files else "- none")
+
+          # 4. ProfileActivity.java onResume / open (for auto-fetch after cache clear)
+          out.append("#### 4. `ApplicationLoader.java` / `LaunchActivity.java` startup")
+          for fn in ["TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java"]:
+              if os.path.exists(fn):
+                  lines = open(fn, encoding="utf-8", errors="ignore").read().splitlines()
+                  hits = [f"{i+1}: {l.strip()[:140]}" for i, l in enumerate(lines) if "OrinXPreferences" in l or "isPluginAnalyzer" in l]
+                  out.append(f"**`{fn}`**\n```java\n" + "\n".join(hits[:8]) + "\n```")
+
+          text = "\n\n".join(out) + "\n"
+          print(text)
+          sp = os.environ.get("GITHUB_STEP_SUMMARY")
+          if sp:
+              with open(sp, "a", encoding="utf-8") as f:
+                  f.write(text)
+          PY
