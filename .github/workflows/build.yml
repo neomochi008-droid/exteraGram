@@ -1,292 +1,841 @@
-name: Build
-
+name: Build OriNGram
 on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - '**/*.md'
-      - '.github/ISSUE_TEMPLATE/**'
   workflow_dispatch:
-    inputs:
-      variants:
-        description: 'Variants separated by spaces, for example: fullAfatRelease liteArm64Debug fullBetaDebug'
-        type: string
-        required: true
-        default: 'fullAfatRelease liteAfatRelease'
-      retention_days:
-        description: 'Days to keep the APKs (1-90)'
-        type: number
-        required: true
-        default: 14
-
-permissions:
-  contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
-
-defaults:
-  run:
-    shell: bash
-
 jobs:
-  plan:
-    name: Plan
-    runs-on: ubuntu-slim
-    timeout-minutes: 5
-    outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-    steps:
-      - name: Resolve variants
-        id: plan
-        env:
-          REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.variants || vars.CI_PUSH_VARIANTS || 'fullBetaDebug liteBetaDebug' }}
-        run: |
-          set -f
-          declare -A seen
-          entries=()
-          for variant in ${REQUESTED//,/ }; do
-            if [[ "$variant" == none ]]; then
-              continue
-            fi
-            if [[ ! "$variant" =~ ^(full|lite)(Arm64|Armv7|X64|X86|Afat|Beta)(Debug|Release|NonMinifiedRelease)$ ]]; then
-              echo "::error::Unknown variant '$variant'. The name is <full|lite><Arm64|Armv7|X64|X86|Afat|Beta><Debug|Release|NonMinifiedRelease>, for example fullAfatRelease."
-              exit 1
-            fi
-            edition=${BASH_REMATCH[1]}
-            abi=${BASH_REMATCH[2]}
-            type=${BASH_REMATCH[3]}
-            if [[ $edition == full && ( $abi == X64 || $abi == X86 ) ]]; then
-              echo "::error::$variant does not exist: full is built for ARM only."
-              exit 1
-            fi
-            if [[ $abi == Beta && $type == Release ]]; then
-              echo "::error::$variant does not exist: beta has Debug and NonMinifiedRelease only."
-              exit 1
-            fi
-            if [[ -n "${seen[$variant]:-}" ]]; then
-              continue
-            fi
-            seen[$variant]=1
-            nasm=false
-            if [[ $abi == X64 || $abi == X86 ]]; then
-              nasm=true
-            fi
-            entries+=("{\"variant\":\"$variant\",\"nasm\":$nasm}")
-          done
-          if (( ${#entries[@]} == 0 )); then
-            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-              echo "::error::No variants given."
-              exit 1
-            fi
-            echo "Push builds are turned off by CI_PUSH_VARIANTS."
-            echo "matrix=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          matrix=$(IFS=,; echo "{\"include\":[${entries[*]}]}")
-          echo "$matrix"
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-
   build:
-    name: ${{ matrix.variant }}
-    needs: plan
-    if: needs.plan.outputs.matrix != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 330
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    env:
-      VARIANT: ${{ matrix.variant }}
-      CCACHE_BASEDIR: ${{ github.workspace }}
-      CCACHE_NOHASHDIR: 'true'
-      CCACHE_COMPILERCHECK: 'string:ndk-29.0.14206865'
-      CMAKE_C_COMPILER_LAUNCHER: ccache
-      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    timeout-minutes: 90
     steps:
-      - name: Free disk space
-        run: |
-          sudo systemctl stop docker docker.socket containerd 2>/dev/null || true
-          sudo rm -rf \
-            /usr/share/dotnet /usr/local/.ghcup /opt/ghc /usr/local/share/boost /usr/share/swift \
-            /usr/local/share/powershell /opt/hostedtoolcache/CodeQL \
-            /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/go /opt/hostedtoolcache/PyPy \
-            /opt/hostedtoolcache/node /opt/hostedtoolcache/graalpy \
-            /usr/local/lib/node_modules /usr/local/julia* /usr/share/miniconda \
-            /usr/local/aws-cli /usr/local/aws-sam-cli /opt/az /usr/share/az_* \
-            /usr/local/share/vcpkg /usr/share/sbt /usr/share/apache-maven* /usr/share/gradle-* \
-            /usr/local/share/chromium /opt/google/chrome /opt/microsoft/msedge \
-            /opt/microsoft/powershell /usr/lib/firefox \
-            /usr/local/share/gecko_driver /usr/local/share/chromedriver* /usr/local/share/edge_driver \
-            /usr/lib/google-cloud-sdk /var/lib/docker /var/lib/containerd \
-            /var/lib/mysql /var/lib/postgresql /usr/share/mysql* /usr/lib/postgresql \
-            /usr/local/share/rust /usr/local/cargo /usr/local/rustup /usr/share/R \
-            /opt/pipx /var/cache/apt/archives/*
-          find /opt/hostedtoolcache/Python -mindepth 1 -maxdepth 1 ! -name '3.11*' -exec sudo rm -rf {} + 2>/dev/null || true
-          find /opt/hostedtoolcache -maxdepth 1 -name 'Java_*' ! -name 'Java_Temurin-Hotspot_jdk' -exec sudo rm -rf {} + 2>/dev/null || true
-          find /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk -mindepth 1 -maxdepth 1 ! -name '17.*' -exec sudo rm -rf {} + 2>/dev/null || true
-          find /usr/lib/jvm -mindepth 1 -maxdepth 1 ! -name '*17*' -exec sudo rm -rf {} + 2>/dev/null || true
-          sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          if [[ -d "$sdk_root" ]]; then
-            sudo rm -rf "$sdk_root/emulator" "$sdk_root/system-images" "$sdk_root/extras" "$sdk_root/add-ons" "$sdk_root/ndk-bundle"
-            find "$sdk_root/ndk" -mindepth 1 -maxdepth 1 ! -name '29.0.14206865' -exec sudo rm -rf {} + 2>/dev/null || true
-            find "$sdk_root/platforms" -mindepth 1 -maxdepth 1 ! -name 'android-36' ! -name 'android-37*' -exec sudo rm -rf {} + 2>/dev/null || true
-            find "$sdk_root/build-tools" -mindepth 1 -maxdepth 1 ! -name '36.0.0' -exec sudo rm -rf {} + 2>/dev/null || true
-            find "$sdk_root/cmake" -mindepth 1 -maxdepth 1 ! -name '3.22.1' -exec sudo rm -rf {} + 2>/dev/null || true
-          fi
-          df -h / /mnt 2>/dev/null || df -h /
+    - name: Free disk space
+      run: "sudo systemctl stop docker docker.socket containerd 2>/dev/null || true\nsudo rm -rf /usr/share/dotnet /usr/local/.ghcup /opt/ghc /usr/local/share/boost\
+        \ /usr/share/swift \\\n  /usr/local/share/powershell /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/Ruby \\\n  /opt/hostedtoolcache/go /opt/hostedtoolcache/PyPy\
+        \ /opt/hostedtoolcache/node \\\n  /usr/local/lib/node_modules /usr/share/miniconda /opt/az /usr/local/share/vcpkg \\\n  /var/lib/docker /var/lib/containerd\
+        \ /usr/local/share/rust /usr/local/cargo /usr/local/rustup \\\n  /var/cache/apt/archives/* || true\nmem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)\n\
+        if (( mem_kb < 12 * 1024 * 1024 )); then\n  sudo fallocate -l 6G /mnt/ci.swap && sudo chmod 600 /mnt/ci.swap && sudo mkswap /mnt/ci.swap > /dev/null && sudo\
+        \ swapon /mnt/ci.swap || true\nfi\ncat <<'NDKINIT' > \"$RUNNER_TEMP/ci-ndk.gradle\"\ngradle.beforeProject { p ->\n    p.plugins.withId(\"com.android.library\"\
+        ) {\n        p.android.ndkVersion = \"29.0.14206865\"\n    }\n}\nNDKINIT\ndf -h / /mnt 2>/dev/null || df -h /\n"
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 1
+        submodules: recursive
+    - name: Set up JDK 17
+      uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: '17'
+    - name: Set up Python 3.11 (for plugins)
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+      id: python
+    - name: Set up Android SDK & NDK 29
+      uses: android-actions/setup-android@v4
+      with:
+        packages: platforms;android-36 platforms;android-37.0 build-tools;36.0.0 ndk;29.0.14206865 cmake;3.22.1
+        log-accepted-android-sdk-licenses: false
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v4
+      with:
+        validate-wrappers: false
+    - name: Cache NDK, C++ native builds & plugin tools
+      uses: actions/cache@v4
+      with:
+        path: 'TMessagesProj/.cxx
 
-      - name: Add swap on small runners
-        run: |
-          mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
-          if (( mem_kb < 12 * 1024 * 1024 )); then
-            sudo fallocate -l 6G /mnt/ci.swap && sudo chmod 600 /mnt/ci.swap && sudo mkswap /mnt/ci.swap > /dev/null \
-              && sudo swapon /mnt/ci.swap || echo "::warning::Could not add swap, the build may run out of memory."
-          fi
-          free -h
+          TMessagesProj/build/intermediates/cxx
 
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: recursive
-          persist-credentials: false
+          TMessagesProj/build/intermediates/cmake
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '17'
+          TMessagesProj/build/intermediates/merged_native_libs
 
-      - name: Set up Python 3.11
-        id: python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.11'
+          Tools/temp
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
-        with:
-          packages: 'platforms;android-36 platforms;android-37.0 build-tools;36.0.0 ndk;29.0.14206865 cmake;3.22.1'
-          log-accepted-android-sdk-licenses: false
+          '
+        key: cxx-${{ runner.os }}-ndk29-${{ hashFiles('TMessagesProj/jni/CMakeLists.txt', 'TMessagesProj/build.gradle') }}
+        restore-keys: 'cxx-${{ runner.os }}-ndk29-
 
-      - name: Install NASM
-        if: matrix.nasm
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends nasm
+          '
+    - name: Inject OrinX module, central intercept & sync classes
+      env:
+        ORINX_WORKER_URL: ${{ secrets.ORINX_WORKER_URL }}
+        ORINX_FALLBACK_URL: ${{ secrets.ORINX_FALLBACK_URL }}
+        ORINX_APP_KEY: ${{ secrets.ORINX_APP_KEY }}
+      run: "mkdir -p TMessagesProj/src/main/java/com/orinx/sync\n\ncat <<EOF > TMessagesProj/src/main/java/com/orinx/OrinXBuildConfig.java\npackage com.orinx;\n\n\
+        public final class OrinXBuildConfig {\n    public static final String WORKER_URL = \"${ORINX_WORKER_URL}\";\n    public static final String FALLBACK_URL =\
+        \ \"${ORINX_FALLBACK_URL}\";\n    public static final String APP_KEY = \"${ORINX_APP_KEY}\";\n\n    private OrinXBuildConfig() {}\n}\nEOF\n\ncat <<'EOF' >\
+        \ TMessagesProj/src/main/java/com/orinx/OrinXPreferences.java\npackage com.orinx;\n\nimport android.content.Context;\nimport android.content.SharedPreferences;\n\
+        import java.util.Iterator;\nimport java.util.Map;\n\npublic class OrinXPreferences {\n    public static final String PREFS_NAME = \"orinx_prefs\";\n    public\
+        \ static final String DELETED_PREFS = \"orinx_deleted_msgs\";\n    public static final long MEDIA_EXPIRY_MS = 3L * 60L * 1000L; // 3 minutes\n\n    public\
+        \ static final int[] MARK_COLORS = new int[] {\n        0xFF8E8E93, // Gray\n        0xFFFF1A1A, // Red\n        0xFFE53935, // Orange-Red\n        0xFFE91E63,\
+        \ // Pink\n        0xFFAB47BC, // Magenta\n        0xFF7E57C2, // Purple\n        0xFF5C6BC0, // Indigo\n        0xFF2196F3  // Blue\n    };\n\n        //\
+        \ --- Backward-compatible aliases (auto-ON sync + legacy hook names) ---\n    public static boolean syncEnabled = true;\n    public static boolean syncSavedTags\
+        \ = true;\n    public static boolean syncBusinessInfo = true;\n\n    public static boolean isLocalPremiumEnabled() { return isLocalPremium(); }\n    public\
+        \ static boolean shouldDontReadMessages() { return shouldBlockRead(); }\n    public static boolean shouldDontSendTyping() { return shouldBlockTyping(); }\n\
+        \    public static boolean shouldDontSendOnline() { return shouldBlockOnline(); }\n\n    private static SharedPreferences prefs;\n    private static SharedPreferences\
+        \ deletedPrefs;\n\n    public static void init(Context context) {\n        if (context == null) return;\n        Context app = context.getApplicationContext();\n\
+        \        if (prefs == null) {\n            prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);\n        }\n        if (deletedPrefs == null)\
+        \ {\n            deletedPrefs = app.getSharedPreferences(DELETED_PREFS, Context.MODE_PRIVATE);\n            pruneOldDeleted();\n        }\n        OrinXLocalProfile.init(app);\n\
+        \    }\n\n    private static boolean getBool(String key, boolean def) {\n        return prefs != null ? prefs.getBoolean(key, def) : def;\n    }\n\n    private\
+        \ static void setBool(String key, boolean val) {\n        if (prefs != null) prefs.edit().putBoolean(key, val).apply();\n    }\n\n    // --- Local Premium\
+        \ (shown) ---\n    public static boolean isLocalPremium() { return getBool(\"local_premium\", true); }\n    public static void setLocalPremium(boolean v)\
+        \ { setBool(\"local_premium\", v); }\n\n    // --- Cloud Sync (always auto-ON silently in background) ---\n    public static boolean isSyncEnabled() { return\
+        \ true; }\n    public static void setSyncEnabled(boolean v) { /* auto-ON */ }\n    public static boolean isSyncSavedTags() { return true; }\n    public static\
+        \ void setSyncSavedTags(boolean v) { /* auto-ON */ }\n    public static boolean isSyncBusiness() { return true; }\n    public static void setSyncBusiness(boolean\
+        \ v) { /* auto-ON */ }\n\n    // --- AyuGram-style Ghost Mode ---\n    public static boolean isGhostMode() { return getBool(\"ghost_mode\", false); }\n  \
+        \  public static void setGhostMode(boolean v) { setBool(\"ghost_mode\", v); }\n\n    public static boolean isDontReadMessages() { return getBool(\"dont_read_messages\"\
+        , true); }\n    public static void setDontReadMessages(boolean v) { setBool(\"dont_read_messages\", v); }\n\n    public static boolean isDontReadStories()\
+        \ { return getBool(\"dont_read_stories\", true); }\n    public static void setDontReadStories(boolean v) { setBool(\"dont_read_stories\", v); }\n\n    public\
+        \ static boolean isDontSendOnline() { return getBool(\"dont_send_online\", true); }\n    public static void setDontSendOnline(boolean v) { setBool(\"dont_send_online\"\
+        , v); }\n\n    public static boolean isDontSendTyping() { return getBool(\"dont_send_typing\", true); }\n    public static void setDontSendTyping(boolean\
+        \ v) { setBool(\"dont_send_typing\", v); }\n\n    public static boolean isGoOfflineAuto() { return getBool(\"go_offline_auto\", false); }\n    public static\
+        \ void setGoOfflineAuto(boolean v) { setBool(\"go_offline_auto\", v); }\n\n    public static boolean isReadOnInteract() { return getBool(\"read_on_interact\"\
+        , true); }\n    public static void setReadOnInteract(boolean v) { setBool(\"read_on_interact\", v); }\n\n    public static boolean isScheduleMessages() {\
+        \ return getBool(\"schedule_messages\", false); }\n    public static void setScheduleMessages(boolean v) { setBool(\"schedule_messages\", v); }\n\n    public\
+        \ static boolean isSendWithoutSound() { return getBool(\"send_without_sound\", false); }\n    public static void setSendWithoutSound(boolean v) { setBool(\"\
+        send_without_sound\", v); }\n\n    public static boolean isStoryGhostAlert() { return getBool(\"story_ghost_alert\", true); }\n    public static void setStoryGhostAlert(boolean\
+        \ v) { setBool(\"story_ghost_alert\", v); }\n\n    // --- Convenience runtime checks ---\n    public static boolean shouldBlockRead() { return isGhostMode()\
+        \ && isDontReadMessages(); }\n    public static boolean shouldBlockStoryRead() { return isGhostMode() && isDontReadStories(); }\n    public static boolean\
+        \ shouldBlockTyping() { return isGhostMode() && isDontSendTyping(); }\n    public static boolean shouldBlockOnline() { return isGhostMode() && isDontSendOnline();\
+        \ }\n    public static boolean shouldSendSilent() { return isGhostMode() && isSendWithoutSound(); }\n\n    // --- Anti-Delete & Customization ---\n    public\
+        \ static boolean isSaveDeletedMessages() { return getBool(\"save_deleted\", true); }\n    public static void setSaveDeletedMessages(boolean v) { setBool(\"\
+        save_deleted\", v); }\n\n    public static boolean isSaveEditedHistory() { return getBool(\"save_edited\", true); }\n    public static void setSaveEditedHistory(boolean\
+        \ v) { setBool(\"save_edited\", v); }\n\n    public static boolean isTranslucentDeleted() { return getBool(\"translucent_deleted\", true); }\n    public static\
+        \ void setTranslucentDeleted(boolean v) { setBool(\"translucent_deleted\", v); }\n\n    public static int getDeletedMarkColor() {\n        return prefs !=\
+        \ null ? prefs.getInt(\"deleted_mark_color\", MARK_COLORS[1]) : MARK_COLORS[1];\n    }\n    public static void setDeletedMarkColor(int color) {\n        if\
+        \ (prefs != null) prefs.edit().putInt(\"deleted_mark_color\", color).apply();\n    }\n\n    // --- Lightweight Deleted Message Tracker (with 3-min media expiry)\
+        \ ---\n    public static void markMessageDeleted(long dialogId, int msgId, boolean hasMedia) {\n        if (deletedPrefs == null && org.telegram.messenger.ApplicationLoader.applicationContext\
+        \ != null) {\n            init(org.telegram.messenger.ApplicationLoader.applicationContext);\n        }\n        if (deletedPrefs == null || !isSaveDeletedMessages())\
+        \ return;\n        String key = dialogId + \":\" + msgId;\n        if (!deletedPrefs.contains(key)) {\n            deletedPrefs.edit().putString(key, System.currentTimeMillis()\
+        \ + \"|\" + (hasMedia ? \"1\" : \"0\")).commit();\n        }\n    }\n\n    public static boolean isMessageDeleted(long dialogId, int msgId) {\n        if\
+        \ (deletedPrefs == null && org.telegram.messenger.ApplicationLoader.applicationContext != null) {\n            init(org.telegram.messenger.ApplicationLoader.applicationContext);\n\
+        \        }\n        if (deletedPrefs == null) return false;\n        return deletedPrefs.contains(dialogId + \":\" + msgId) || deletedPrefs.contains((-dialogId)\
+        \ + \":\" + msgId);\n    }\n\n    public static boolean isDeletedMediaExpired(long dialogId, int msgId) {\n        if (deletedPrefs == null) return false;\n\
+        \        String val = deletedPrefs.getString(dialogId + \":\" + msgId, null);\n        if (val == null) return false;\n        String[] parts = val.split(\"\
+        \\\\|\");\n        if (parts.length < 2 || !\"1\".equals(parts[1])) return false;\n        try {\n            long ts = Long.parseLong(parts[0]);\n      \
+        \      return (System.currentTimeMillis() - ts) >= MEDIA_EXPIRY_MS;\n        } catch (Exception e) {\n            return false;\n        }\n    }\n\n\n  \
+        \  public static android.text.SpannableString buildTrashSpan(android.content.Context context) {\n        android.text.SpannableString sp = new android.text.SpannableString(\"\
+        \U0001F5D1 \");\n        try {\n            android.graphics.drawable.Drawable d = context.getResources().getDrawable(org.telegram.messenger.R.drawable.msg_delete).mutate();\n\
+        \            d.setColorFilter(new android.graphics.PorterDuffColorFilter(getDeletedMarkColor(), android.graphics.PorterDuff.Mode.MULTIPLY));\n           \
+        \ int sz = org.telegram.messenger.AndroidUtilities.dp(12);\n            d.setBounds(0, 0, sz, sz);\n            sp.setSpan(new android.text.style.ImageSpan(d,\
+        \ android.text.style.ImageSpan.ALIGN_BOTTOM), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);\n        } catch (Exception e) {\n            sp.setSpan(new\
+        \ android.text.style.ForegroundColorSpan(getDeletedMarkColor()), 0, sp.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);\n        }\n        return\
+        \ sp;\n    }\n\n    private static void pruneOldDeleted() {\n        if (deletedPrefs == null) return;\n        Map<String, ?> all = deletedPrefs.getAll();\n\
+        \        if (all.size() <= 1500) return;\n        SharedPreferences.Editor ed = deletedPrefs.edit();\n        long cutoff = System.currentTimeMillis() - (30L\
+        \ * 24L * 60L * 60L * 1000L);\n        for (Map.Entry<String, ?> en : all.entrySet()) {\n            Object v = en.getValue();\n            if (v instanceof\
+        \ String) {\n                String[] p = ((String) v).split(\"\\\\|\");\n                try {\n                    if (Long.parseLong(p[0]) < cutoff) ed.remove(en.getKey());\n\
+        \                } catch (Exception ignored) {}\n            }\n        }\n        ed.apply();\n    }\n}\nEOF\n\ncat <<'EOF' > TMessagesProj/src/main/java/com/orinx/OrinXLocalProfile.java\n\
+        package com.orinx;\n\nimport android.content.Context;\nimport android.content.SharedPreferences;\nimport com.orinx.sync.OrinXSyncManager;\nimport org.json.JSONArray;\n\
+        import org.json.JSONObject;\nimport org.telegram.messenger.UserConfig;\nimport org.telegram.messenger.Utilities;\nimport org.telegram.tgnet.RequestDelegate;\n\
+        import org.telegram.tgnet.TLObject;\nimport org.telegram.tgnet.TLRPC;\nimport org.telegram.tgnet.tl.TL_account;\nimport java.util.ArrayList;\n\npublic final\
+        \ class OrinXLocalProfile {\n    private static final String PREFS = \"orinx_local_profiles\";\n    private static SharedPreferences prefs;\n\n    private\
+        \ OrinXLocalProfile() {}\n\n    public static void init(Context context) {\n        if (context != null && prefs == null) {\n            prefs = context.getApplicationContext().getSharedPreferences(PREFS,\
+        \ Context.MODE_PRIVATE);\n        }\n    }\n\n    public static boolean interceptRequest(int currentAccount, TLObject object, final RequestDelegate completionBlock)\
+        \ {\n        if (!OrinXPreferences.isLocalPremiumEnabled() || object == null) {\n            return false;\n        }\n        long selfId = UserConfig.getInstance(currentAccount).getClientUserId();\n\
+        \        if (selfId == 0L) {\n            return false;\n        }\n        if (object instanceof TL_account.updateColor) {\n            TL_account.updateColor\
+        \ req = (TL_account.updateColor) object;\n            int color = -1;\n            long bgEmoji = 0L;\n            if (req.color instanceof TLRPC.TL_peerColor)\
+        \ {\n                TLRPC.TL_peerColor pc = (TLRPC.TL_peerColor) req.color;\n                color = pc.color;\n                bgEmoji = pc.background_emoji_id;\n\
+        \            }\n            if (req.for_profile) {\n                saveProfileColor(selfId, color, bgEmoji, color >= 0);\n            } else {\n        \
+        \        saveNameColor(selfId, color, bgEmoji, color >= 0);\n            }\n            TLRPC.User me = UserConfig.getInstance(currentAccount).getCurrentUser();\n\
+        \            if (me != null) {\n                applyToUser(me);\n            }\n            notifySuccess(completionBlock);\n            return true;\n \
+        \       }\n        if (object instanceof TL_account.updateBusinessLocation) {\n            TL_account.updateBusinessLocation req = (TL_account.updateBusinessLocation)\
+        \ object;\n            boolean hasGeo = req.geo_point instanceof TLRPC.TL_inputGeoPoint;\n            double lat = hasGeo ? ((TLRPC.TL_inputGeoPoint) req.geo_point).lat\
+        \ : 0.0;\n            double lng = hasGeo ? ((TLRPC.TL_inputGeoPoint) req.geo_point)._long : 0.0;\n            saveBusinessLocation(selfId, req.address, hasGeo,\
+        \ lat, lng);\n            notifySuccess(completionBlock);\n            return true;\n        }\n        if (object instanceof TL_account.updateBusinessWorkHours)\
+        \ {\n            TL_account.updateBusinessWorkHours req = (TL_account.updateBusinessWorkHours) object;\n            if (req.business_work_hours != null) {\n\
+        \                saveBusinessWorkHours(selfId, req.business_work_hours.timezone_id, req.business_work_hours.weekly_open);\n            } else {\n        \
+        \        saveBusinessWorkHours(selfId, null, null);\n            }\n            notifySuccess(completionBlock);\n            return true;\n        }\n   \
+        \     if (object instanceof TL_account.updateEmojiStatus) {\n            TL_account.updateEmojiStatus req = (TL_account.updateEmojiStatus) object;\n     \
+        \       long docId = 0L;\n            int until = 0;\n            if (req.emoji_status instanceof TLRPC.TL_emojiStatus) {\n                TLRPC.TL_emojiStatus\
+        \ es = (TLRPC.TL_emojiStatus) req.emoji_status;\n                docId = es.document_id;\n                until = es.until;\n            }\n            saveEmojiStatus(selfId,\
+        \ docId, until);\n            TLRPC.User me = UserConfig.getInstance(currentAccount).getCurrentUser();\n            if (me != null) {\n                applyToUser(me);\n\
+        \            }\n            notifySuccess(completionBlock);\n            return true;\n        }\n        if (object != null && \"TL_stories_readStories\"\
+        .equals(object.getClass().getSimpleName())) {\n            if (com.orinx.OrinXPreferences.shouldBlockStoryRead()) {\n                notifySuccess(completionBlock);\n\
+        \                return true;\n            }\n        }\n        if (object instanceof TLRPC.TL_messages_sendReaction) {\n            try {\n            \
+        \    TLRPC.TL_messages_sendReaction sr = (TLRPC.TL_messages_sendReaction) object;\n                java.util.ArrayList<Long> customDocIds = new java.util.ArrayList<>();\n\
+        \                boolean hasNormalEmoji = false;\n                if (sr.reaction != null) {\n                    for (TLRPC.Reaction r : sr.reaction) {\n\
+        \                        if (r instanceof TLRPC.TL_reactionCustomEmoji) {\n                            long d = ((TLRPC.TL_reactionCustomEmoji) r).document_id;\n\
+        \                            if (d != 0L && !customDocIds.contains(d) && customDocIds.size() < 3) {\n                                customDocIds.add(d);\n\
+        \                            }\n                        } else if (r != null) {\n                            hasNormalEmoji = true;\n                    \
+        \    }\n                    }\n                }\n                long _uid = org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId();\n\
+        \                long _peerId = sr.peer != null ? (sr.peer.user_id != 0 ? sr.peer.user_id : (sr.peer.chat_id != 0 ? -sr.peer.chat_id : -sr.peer.channel_id))\
+        \ : 0L;\n                String _dkey = com.orinx.sync.OrinXRelayClient.canonicalDialogKey(_uid, _peerId);\n                int _syncMsgId = com.orinx.sync.OrinXRelayClient.getSyncIdForLocal(_dkey,\
+        \ sr.msg_id);\n                com.orinx.sync.OrinXRelayClient.saveCustomReactions(_dkey, _syncMsgId, _uid, customDocIds);\n                if (!customDocIds.isEmpty()\
+        \ && !hasNormalEmoji) {\n                    if (completionBlock != null) {\n                        TLRPC.TL_updates empty = new TLRPC.TL_updates();\n  \
+        \                      org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> completionBlock.run(empty, null));\n                    }\n           \
+        \         return true;\n                }\n                if (!customDocIds.isEmpty() && hasNormalEmoji && sr.reaction != null) {\n                    //\
+        \ Strip custom emojis so Telegram server accepts the normal reaction(s) instead of rejecting with PREMIUM_ACCOUNT_REQUIRED!\n                    sr.reaction.removeIf(r\
+        \ -> r instanceof TLRPC.TL_reactionCustomEmoji);\n                }\n            } catch (Exception ignored) {}\n        }\n        if (object instanceof\
+        \ TL_account.updateBusinessGreetingMessage) {\n            try {\n                long _uid = org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId();\n\
+        \                com.orinx.sync.OrinXRelayClient.saveBusinessExtra(_uid, \"greeting\", \"enabled\");\n                if (completionBlock != null) {\n   \
+        \                 org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> completionBlock.run(new TLRPC.TL_boolTrue(), null));\n                }\n  \
+        \          } catch (Exception ignored) {}\n            return true;\n        }\n        if (object instanceof TL_account.updateBusinessAwayMessage) {\n  \
+        \          try {\n                long _uid = org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId();\n                com.orinx.sync.OrinXRelayClient.saveBusinessExtra(_uid,\
+        \ \"away\", \"enabled\");\n                if (completionBlock != null) {\n                    org.telegram.messenger.AndroidUtilities.runOnUIThread(() ->\
+        \ completionBlock.run(new TLRPC.TL_boolTrue(), null));\n                }\n            } catch (Exception ignored) {}\n            return true;\n        }\n\
+        \        if (object instanceof TL_account.updateBusinessIntro) {\n            try {\n                long _uid = org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId();\n\
+        \                com.orinx.sync.OrinXRelayClient.saveBusinessExtra(_uid, \"intro\", \"updated\");\n                if (completionBlock != null) {\n      \
+        \              org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> completionBlock.run(new TLRPC.TL_boolTrue(), null));\n                }\n     \
+        \       } catch (Exception ignored) {}\n            return true;\n        }\n        return false;\n    }\n\n    private static void notifySuccess(final RequestDelegate\
+        \ completionBlock) {\n        if (completionBlock == null) {\n            return;\n        }\n        Utilities.stageQueue.postRunnable(() -> {\n        \
+        \    try {\n                completionBlock.run(new TLRPC.TL_boolTrue(), null);\n            } catch (Exception ignored) {}\n        });\n    }\n\n    private\
+        \ static JSONObject load(long userId) {\n        if (userId == 0L) return null;\n        JSONObject cached = OrinXSyncManager.getCachedProfile(userId);\n\
+        \        if (cached != null) {\n            return cached;\n        }\n        if (prefs == null && org.telegram.messenger.ApplicationLoader.applicationContext\
+        \ != null) {\n            init(org.telegram.messenger.ApplicationLoader.applicationContext);\n        }\n        if (prefs == null) return null;\n       \
+        \ String raw = prefs.getString(\"u_\" + userId, null);\n        if (raw == null || raw.isEmpty()) return null;\n        try {\n            return new JSONObject(raw);\n\
+        \        } catch (Exception e) {\n            return null;\n        }\n    }\n\n    private static JSONObject loadMutable(long userId) {\n        JSONObject\
+        \ existing = load(userId);\n        if (existing != null) {\n            try {\n                return new JSONObject(existing.toString());\n            }\
+        \ catch (Exception ignored) {}\n        }\n        JSONObject obj = new JSONObject();\n        try { obj.put(\"user_id\", userId); } catch (Exception ignored)\
+        \ {}\n        return obj;\n    }\n\n    public static void persistRemote(long userId, JSONObject obj) {\n        if (userId == 0L || obj == null) return;\n\
+        \        if (prefs == null && org.telegram.messenger.ApplicationLoader.applicationContext != null) {\n            init(org.telegram.messenger.ApplicationLoader.applicationContext);\n\
+        \        }\n        if (prefs != null) {\n            prefs.edit().putString(\"u_\" + userId, obj.toString()).commit();\n        }\n    }\n\n    private static\
+        \ void saveAndPush(long userId, JSONObject obj) {\n        if (userId == 0L || obj == null) return;\n        try {\n            obj.put(\"user_id\", userId);\n\
+        \            obj.put(\"updated_at\", System.currentTimeMillis() / 1000L);\n        } catch (Exception ignored) {}\n        if (prefs == null && org.telegram.messenger.ApplicationLoader.applicationContext\
+        \ != null) {\n            init(org.telegram.messenger.ApplicationLoader.applicationContext);\n        }\n        if (prefs != null) {\n            prefs.edit().putString(\"\
+        u_\" + userId, obj.toString()).commit();\n        }\n        OrinXSyncManager.putCachedProfile(userId, obj);\n        OrinXSyncManager.pushProfile(obj, null);\n\
+        \    }\n\n    public static void saveNameColor(long userId, int color, long bgEmojiId, boolean enabled) {\n        JSONObject obj = loadMutable(userId);\n\
+        \        try {\n            if (enabled && color >= 0) {\n                obj.put(\"name_color\", color);\n                obj.put(\"name_bg_emoji\", bgEmojiId);\n\
+        \            } else {\n                obj.remove(\"name_color\");\n                obj.remove(\"name_bg_emoji\");\n            }\n        } catch (Exception\
+        \ ignored) {}\n        saveAndPush(userId, obj);\n    }\n\n    public static void saveProfileColor(long userId, int color, long bgEmojiId, boolean enabled)\
+        \ {\n        JSONObject obj = loadMutable(userId);\n        try {\n            if (enabled && color >= 0) {\n                obj.put(\"profile_color\", color);\n\
+        \                obj.put(\"profile_bg_emoji\", bgEmojiId);\n            } else {\n                obj.remove(\"profile_color\");\n                obj.remove(\"\
+        profile_bg_emoji\");\n            }\n        } catch (Exception ignored) {}\n        saveAndPush(userId, obj);\n    }\n\n    public static void saveEmojiStatus(long\
+        \ userId, long documentId, int until) {\n        JSONObject obj = loadMutable(userId);\n        try {\n            if (documentId != 0L) {\n             \
+        \   obj.put(\"emoji_status_id\", documentId);\n                obj.put(\"emoji_status_until\", until);\n            } else {\n                obj.remove(\"\
+        emoji_status_id\");\n                obj.remove(\"emoji_status_until\");\n            }\n        } catch (Exception ignored) {}\n        saveAndPush(userId,\
+        \ obj);\n    }\n\n    public static void saveBusinessLocation(long userId, String address, boolean hasGeo, double lat, double lng) {\n        JSONObject obj\
+        \ = loadMutable(userId);\n        try {\n            if (address != null && !address.isEmpty()) {\n                obj.put(\"business_address\", address);\n\
+        \                if (hasGeo) {\n                    obj.put(\"business_lat\", lat);\n                    obj.put(\"business_lng\", lng);\n               \
+        \ } else {\n                    obj.remove(\"business_lat\");\n                    obj.remove(\"business_lng\");\n                }\n            } else {\n\
+        \                obj.remove(\"business_address\");\n                obj.remove(\"business_lat\");\n                obj.remove(\"business_lng\");\n       \
+        \     }\n        } catch (Exception ignored) {}\n        saveAndPush(userId, obj);\n    }\n\n    public static void saveBusinessWorkHours(long userId, String\
+        \ timezoneId, ArrayList<TL_account.TL_businessWeeklyOpen> periods) {\n        JSONObject obj = loadMutable(userId);\n        try {\n            if (timezoneId\
+        \ != null && periods != null && !periods.isEmpty()) {\n                obj.put(\"business_tz\", timezoneId);\n                JSONArray arr = new JSONArray();\n\
+        \                for (TL_account.TL_businessWeeklyOpen p : periods) {\n                    JSONObject po = new JSONObject();\n                    po.put(\"\
+        s\", p.start_minute);\n                    po.put(\"e\", p.end_minute);\n                    arr.put(po);\n                }\n                obj.put(\"business_hours\"\
+        , arr);\n            } else {\n                obj.remove(\"business_tz\");\n                obj.remove(\"business_hours\");\n            }\n        } catch\
+        \ (Exception ignored) {}\n        saveAndPush(userId, obj);\n    }\n\n    private static final java.util.concurrent.ConcurrentHashMap<Long, Long> LAST_FETCH_MS\
+        \ = new java.util.concurrent.ConcurrentHashMap<>();\n    private static void maybeAutoFetchUser(long userId, boolean isSelf) {\n        if (userId <= 0L)\
+        \ return;\n        long now = System.currentTimeMillis();\n        long cooldown = isSelf ? 10_000L : 60_000L;\n        Long prev = LAST_FETCH_MS.get(userId);\n\
+        \        if (prev != null && now - prev < cooldown) return;\n        LAST_FETCH_MS.put(userId, now);\n        try {\n            java.util.ArrayList<Long>\
+        \ ids = new java.util.ArrayList<>();\n            ids.add(userId);\n            com.orinx.sync.OrinXSyncManager.fetchProfiles(ids, null);\n        } catch\
+        \ (Exception ignored) {}\n    }\n\n    public static void applyToUser(TLRPC.User user) {\n        if (user == null) return;\n        if (user.self && OrinXPreferences.isLocalPremiumEnabled())\
+        \ {\n            user.premium = true;\n        }\n        if (user.self) {\n            maybeAutoFetchUser(user.id, true);\n        }\n        JSONObject\
+        \ obj = load(user.id);\n        if (obj == null) return;\n        try {\n            if (obj.has(\"name_color\") && obj.optInt(\"name_color\", -1) >= 0) {\n\
+        \                if (user.color == null) {\n                    user.color = new TLRPC.TL_peerColor();\n                }\n                user.flags2 |=\
+        \ 256;\n                user.color.flags |= 1;\n                user.color.color = obj.optInt(\"name_color\", 0);\n                long bg = obj.optLong(\"\
+        name_bg_emoji\", 0L);\n                if (bg != 0L) {\n                    user.color.flags |= 2;\n                    user.color.background_emoji_id = bg;\n\
+        \                }\n            }\n            if (obj.has(\"profile_color\") && obj.optInt(\"profile_color\", -1) >= 0) {\n                if (user.profile_color\
+        \ == null) {\n                    user.profile_color = new TLRPC.TL_peerColor();\n                }\n                user.flags2 |= 512;\n               \
+        \ user.profile_color.flags |= 1;\n                user.profile_color.color = obj.optInt(\"profile_color\", 0);\n                long bg = obj.optLong(\"profile_bg_emoji\"\
+        , 0L);\n                if (bg != 0L) {\n                    user.profile_color.flags |= 2;\n                    user.profile_color.background_emoji_id =\
+        \ bg;\n                }\n            }\n            if (obj.has(\"emoji_status_id\")) {\n                long docId = obj.optLong(\"emoji_status_id\", 0L);\n\
+        \                int until = obj.optInt(\"emoji_status_until\", 0);\n                if (docId != 0L) {\n                    TLRPC.TL_emojiStatus st = new\
+        \ TLRPC.TL_emojiStatus();\n                    st.document_id = docId;\n                    if (until > 0) {\n                        st.flags |= 1;\n   \
+        \                     st.until = until;\n                    }\n                    user.emoji_status = st;\n                }\n            }\n        } catch\
+        \ (Exception ignored) {}\n    }\n\n    public static void applyToUserFull(long userId, TLRPC.UserFull userFull) {\n        if (userFull == null || userId\
+        \ <= 0L) return;\n        maybeAutoFetchUser(userId, false);\n        JSONObject obj = load(userId);\n        if (obj == null) return;\n        try {\n  \
+        \          if (OrinXPreferences.syncBusinessInfo && obj.has(\"business_address\")) {\n                String addr = obj.optString(\"business_address\", \"\
+        \");\n                if (!addr.isEmpty()) {\n                    TLRPC.TL_businessLocation loc = new TLRPC.TL_businessLocation();\n                    loc.address\
+        \ = addr;\n                    if (obj.has(\"business_lat\") && obj.has(\"business_lng\")) {\n                        TLRPC.TL_geoPoint gp = new TLRPC.TL_geoPoint();\n\
+        \                        gp.lat = obj.optDouble(\"business_lat\", 0.0);\n                        gp._long = obj.optDouble(\"business_lng\", 0.0);\n      \
+        \                  loc.flags |= 1;\n                        loc.geo_point = gp;\n                    }\n                    userFull.business_location = loc;\n\
+        \                    userFull.flags2 |= 2;\n                }\n            }\n            if (OrinXPreferences.syncBusinessInfo && obj.has(\"business_tz\"\
+        ) && obj.has(\"business_hours\")) {\n                String tz = obj.optString(\"business_tz\", \"\");\n                JSONArray arr = obj.optJSONArray(\"\
+        business_hours\");\n                if (!tz.isEmpty() && arr != null && arr.length() > 0) {\n                    TL_account.TL_businessWorkHours wh = new\
+        \ TL_account.TL_businessWorkHours();\n                    wh.timezone_id = tz;\n                    for (int i = 0; i < arr.length(); i++) {\n           \
+        \             JSONObject po = arr.getJSONObject(i);\n                        TL_account.TL_businessWeeklyOpen p = new TL_account.TL_businessWeeklyOpen();\n\
+        \                        p.start_minute = po.optInt(\"s\", 0);\n                        p.end_minute = po.optInt(\"e\", 0);\n                        wh.weekly_open.add(p);\n\
+        \                    }\n                    userFull.business_work_hours = wh;\n                    userFull.flags2 |= 1;\n                }\n           \
+        \ }\n        } catch (Exception ignored) {}\n    }\n}\nEOF\n\ncat <<'EOF' > TMessagesProj/src/main/java/com/orinx/sync/OrinXSyncManager.java\npackage com.orinx.sync;\n\
+        \nimport com.orinx.OrinXBuildConfig;\nimport com.orinx.OrinXPreferences;\nimport org.json.JSONArray;\nimport org.json.JSONObject;\nimport java.io.BufferedReader;\n\
+        import java.io.InputStreamReader;\nimport java.io.OutputStream;\nimport java.net.HttpURLConnection;\nimport java.net.URL;\nimport java.nio.charset.StandardCharsets;\n\
+        import java.util.ArrayList;\nimport java.util.List;\nimport java.util.Map;\nimport java.util.concurrent.ConcurrentHashMap;\nimport java.util.concurrent.ExecutorService;\n\
+        import java.util.concurrent.Executors;\n\npublic final class OrinXSyncManager {\n    private static final long CACHE_TTL_MS = 5 * 60 * 1000L;\n    private\
+        \ static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();\n    private static final Map<Long, CachedProfile> PROFILE_CACHE = new ConcurrentHashMap<>();\n\
+        \n    public static final class CachedProfile {\n        public final JSONObject data;\n        public final long fetchedAt;\n\n        public CachedProfile(JSONObject\
+        \ data, long fetchedAt) {\n            this.data = data;\n            this.fetchedAt = fetchedAt;\n        }\n    }\n\n    public interface Callback {\n \
+        \       void onResult(boolean ok, String response);\n    }\n\n    private OrinXSyncManager() {}\n\n    public static boolean isConfigured() {\n        boolean\
+        \ hasUrl = (notEmpty(OrinXBuildConfig.WORKER_URL) || notEmpty(OrinXBuildConfig.FALLBACK_URL));\n        return hasUrl && notEmpty(OrinXBuildConfig.APP_KEY);\n\
+        \    }\n\n    private static boolean notEmpty(String s) {\n        return s != null && !s.trim().isEmpty();\n    }\n\n    private static List<String> getEndpoints()\
+        \ {\n        List<String> list = new ArrayList<>();\n        if (notEmpty(OrinXBuildConfig.WORKER_URL)) {\n            list.add(trimSlash(OrinXBuildConfig.WORKER_URL));\n\
+        \        }\n        if (notEmpty(OrinXBuildConfig.FALLBACK_URL)) {\n            list.add(trimSlash(OrinXBuildConfig.FALLBACK_URL));\n        }\n        return\
+        \ list;\n    }\n\n    public static void putCachedProfile(long userId, JSONObject data) {\n        if (userId != 0L && data != null) {\n            PROFILE_CACHE.put(userId,\
+        \ new CachedProfile(data, System.currentTimeMillis()));\n        }\n    }\n\n    public static JSONObject getCachedProfile(long userId) {\n        CachedProfile\
+        \ entry = PROFILE_CACHE.get(userId);\n        if (entry == null) {\n            return null;\n        }\n        if (System.currentTimeMillis() - entry.fetchedAt\
+        \ > CACHE_TTL_MS) {\n            return null;\n        }\n        return entry.data;\n    }\n\n    public static void testConnection(final long selfUserId,\
+        \ final Callback callback) {\n        if (!isConfigured()) {\n            if (callback != null) callback.onResult(false, \"Cloudflare/Fallback Secrets not\
+        \ configured\");\n            return;\n        }\n        EXECUTOR.execute(() -> {\n            try {\n                String resp = requestWithFallback(\"\
+        GET\", \"/profile?ids=\" + selfUserId, null);\n                if (callback != null) callback.onResult(true, resp);\n            } catch (Exception e) {\n\
+        \                if (callback != null) callback.onResult(false, e.getMessage());\n            }\n        });\n    }\n\n    public static void fetchProfiles(final\
+        \ List<Long> userIds, final Callback callback) {\n        if (!OrinXPreferences.syncEnabled || !isConfigured() || userIds == null || userIds.isEmpty()) {\n\
+        \            return;\n        }\n        EXECUTOR.execute(() -> {\n            try {\n                StringBuilder ids = new StringBuilder();\n         \
+        \       for (int i = 0; i < userIds.size(); i++) {\n                    if (i > 0) ids.append(',');\n                    ids.append(userIds.get(i));\n   \
+        \             }\n                String resp = requestWithFallback(\"GET\", \"/profile?ids=\" + ids, null);\n                JSONObject root = new JSONObject(resp);\n\
+        \                JSONArray arr = root.optJSONArray(\"profiles\");\n                if (arr != null) {\n                    for (int i = 0; i < arr.length();\
+        \ i++) {\n                        JSONObject p = arr.getJSONObject(i);\n                        long uid = p.optLong(\"user_id\", 0L);\n                 \
+        \       if (uid != 0L) {\n                            putCachedProfile(uid, p);\n                            com.orinx.OrinXLocalProfile.persistRemote(uid,\
+        \ p);\n                        }\n                    }\n                } else {\n                    JSONObject mapObj = root.optJSONObject(\"profiles\"\
+        );\n                    if (mapObj != null) {\n                        java.util.Iterator<String> keys = mapObj.keys();\n                        while (keys.hasNext())\
+        \ {\n                            String k = keys.next();\n                            JSONObject p = mapObj.optJSONObject(k);\n                          \
+        \  if (p != null) {\n                                long uid = p.optLong(\"user_id\", 0L);\n                                if (uid != 0L) {\n          \
+        \                          putCachedProfile(uid, p);\n                                    com.orinx.OrinXLocalProfile.persistRemote(uid, p);\n           \
+        \                     }\n                            }\n                        }\n                    }\n                }\n                if (callback\
+        \ != null) callback.onResult(true, resp);\n            } catch (Exception e) {\n                if (callback != null) callback.onResult(false, e.getMessage());\n\
+        \            }\n        });\n    }\n\n    public static void pushProfile(final JSONObject payload, final Callback callback) {\n        if (!OrinXPreferences.syncEnabled\
+        \ || !isConfigured() || payload == null) {\n            return;\n        }\n        EXECUTOR.execute(() -> {\n            try {\n                String resp\
+        \ = requestWithFallback(\"POST\", \"/profile\", payload.toString());\n                if (callback != null) callback.onResult(true, resp);\n            }\
+        \ catch (Exception e) {\n                if (callback != null) callback.onResult(false, e.getMessage());\n            }\n        });\n    }\n\n    public\
+        \ static void fetchSavedTags(final long userId, final Callback callback) {\n        if (!OrinXPreferences.syncEnabled || !OrinXPreferences.syncSavedTags ||\
+        \ !isConfigured()) {\n            return;\n        }\n        EXECUTOR.execute(() -> {\n            try {\n                String resp = requestWithFallback(\"\
+        GET\", \"/tags?user_id=\" + userId, null);\n                if (callback != null) callback.onResult(true, resp);\n            } catch (Exception e) {\n  \
+        \              if (callback != null) callback.onResult(false, e.getMessage());\n            }\n        });\n    }\n\n    public static void pushSavedTag(final\
+        \ JSONObject payload, final Callback callback) {\n        if (!OrinXPreferences.syncEnabled || !OrinXPreferences.syncSavedTags || !isConfigured() || payload\
+        \ == null) {\n            return;\n        }\n        EXECUTOR.execute(() -> {\n            try {\n                String resp = requestWithFallback(\"POST\"\
+        , \"/tags\", payload.toString());\n                if (callback != null) callback.onResult(true, resp);\n            } catch (Exception e) {\n           \
+        \     if (callback != null) callback.onResult(false, e.getMessage());\n            }\n        });\n    }\n\n    private static String trimSlash(String url)\
+        \ {\n        String u = url.trim();\n        while (u.endsWith(\"/\")) {\n            u = u.substring(0, u.length() - 1);\n        }\n        return u;\n\
+        \    }\n\n    private static String requestWithFallback(String method, String path, String body) throws Exception {\n        Exception lastErr = null;\n \
+        \       for (String base : getEndpoints()) {\n            try {\n                return request(method, base + path, body);\n            } catch (Exception\
+        \ e) {\n                lastErr = e;\n            }\n        }\n        throw lastErr != null ? lastErr : new IllegalStateException(\"No sync endpoint configured\"\
+        );\n    }\n\n    private static String request(String method, String urlStr, String body) throws Exception {\n        HttpURLConnection conn = (HttpURLConnection)\
+        \ new URL(urlStr).openConnection();\n        conn.setRequestMethod(method);\n        conn.setConnectTimeout(10000);\n        conn.setReadTimeout(10000);\n\
+        \        conn.setRequestProperty(\"X-App-Key\", OrinXBuildConfig.APP_KEY);\n        conn.setRequestProperty(\"Content-Type\", \"application/json; charset=UTF-8\"\
+        );\n        if (body != null) {\n            conn.setDoOutput(true);\n            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);\n            try (OutputStream\
+        \ os = conn.getOutputStream()) {\n                os.write(bytes);\n            }\n        }\n        int code = conn.getResponseCode();\n        BufferedReader\
+        \ reader = new BufferedReader(new InputStreamReader(\n                code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream(),\n       \
+        \         StandardCharsets.UTF_8));\n        StringBuilder sb = new StringBuilder();\n        String line;\n        while ((line = reader.readLine()) != null)\
+        \ {\n            sb.append(line);\n        }\n        reader.close();\n        conn.disconnect();\n        if (code < 200 || code >= 300) {\n            throw\
+        \ new IllegalStateException(\"HTTP \" + code + \": \" + sb);\n        }\n        return sb.toString();\n    }\n}\nEOF\n\ncat <<'EOF' > TMessagesProj/src/main/java/com/orinx/OrinXPreferencesActivity.java\n\
+        package com.orinx;\n\nimport android.content.Context;\nimport android.graphics.Color;\nimport android.graphics.PorterDuff;\nimport android.graphics.PorterDuffColorFilter;\n\
+        import android.graphics.drawable.Drawable;\nimport android.graphics.drawable.GradientDrawable;\nimport android.view.Gravity;\nimport android.view.View;\n\
+        import android.view.ViewGroup;\nimport android.widget.FrameLayout;\nimport android.widget.ImageView;\nimport android.widget.LinearLayout;\nimport android.widget.TextView;\n\
+        import androidx.recyclerview.widget.LinearLayoutManager;\nimport androidx.recyclerview.widget.RecyclerView;\nimport org.telegram.messenger.AndroidUtilities;\n\
+        import org.telegram.messenger.R;\nimport org.telegram.messenger.UserConfig;\nimport org.telegram.ui.ActionBar.ActionBar;\nimport org.telegram.ui.ActionBar.BaseFragment;\n\
+        import org.telegram.ui.ActionBar.Theme;\nimport org.telegram.ui.Cells.HeaderCell;\nimport org.telegram.ui.Cells.ShadowSectionCell;\nimport org.telegram.ui.Cells.TextCell;\n\
+        import org.telegram.ui.Cells.TextCheckCell;\nimport org.telegram.ui.Cells.TextInfoPrivacyCell;\nimport org.telegram.ui.Components.LayoutHelper;\nimport org.telegram.ui.Components.RecyclerListView;\n\
+        \npublic class OrinXPreferencesActivity extends BaseFragment {\n    public static final int PAGE_HUB = 0;\n    public static final int PAGE_GHOST = 1;\n \
+        \   public static final int PAGE_SPY = 2;\n    public static final int PAGE_CUSTOM = 3;\n    public static final int PAGE_PREMIUM = 4;\n\n    private static\
+        \ final int TYPE_HERO = 0;\n    private static final int TYPE_HEADER = 1;\n    private static final int TYPE_CAT = 2;\n    private static final int TYPE_CHECK\
+        \ = 3;\n    private static final int TYPE_SHADOW = 4;\n    private static final int TYPE_COLORS = 5;\n    private static final int TYPE_INFO = 6;\n\n    private\
+        \ final int page;\n    private boolean ghostExpanded = true;\n\n    private int rowCount;\n    private int heroRow, catHeaderRow, ghostCatRow, spyCatRow,\
+        \ customCatRow, premiumCatRow;\n    private int ghostHeaderRow, ghostMasterRow, dontReadRow, dontStoriesRow, dontOnlineRow, dontTypingRow, goOfflineRow;\n\
+        \    private int ghostExtraShadow, readOnInteractRow, scheduleMsgRow, sendSilentRow, storyAlertRow;\n    private int spyHeaderRow, saveDeletedRow, saveEditedRow,\
+        \ spyInfoRow;\n    private int customHeaderRow, translucentRow, markColorsRow, customInfoRow;\n    private int premHeaderRow, localPremRow, premInfoRow;\n\
+        \n    private RecyclerListView listView;\n    private ListAdapter adapter;\n\n    public OrinXPreferencesActivity() {\n        this(PAGE_HUB);\n    }\n\n\
+        \    public OrinXPreferencesActivity(int page) {\n        this.page = page;\n    }\n\n    @Override\n    public boolean onFragmentCreate() {\n        super.onFragmentCreate();\n\
+        \        updateRows();\n        return true;\n    }\n\n    private void resetRows() {\n        rowCount = 0;\n        heroRow = catHeaderRow = ghostCatRow\
+        \ = spyCatRow = customCatRow = premiumCatRow = -1;\n        ghostHeaderRow = ghostMasterRow = dontReadRow = dontStoriesRow = dontOnlineRow = dontTypingRow\
+        \ = goOfflineRow = -1;\n        ghostExtraShadow = readOnInteractRow = scheduleMsgRow = sendSilentRow = storyAlertRow = -1;\n        spyHeaderRow = saveDeletedRow\
+        \ = saveEditedRow = spyInfoRow = -1;\n        customHeaderRow = translucentRow = markColorsRow = customInfoRow = -1;\n        premHeaderRow = localPremRow\
+        \ = premInfoRow = -1;\n    }\n\n    private void updateRows() {\n        resetRows();\n        if (page == PAGE_HUB) {\n            heroRow = rowCount++;\n\
+        \            catHeaderRow = rowCount++;\n            ghostCatRow = rowCount++;\n            spyCatRow = rowCount++;\n            customCatRow = rowCount++;\n\
+        \            premiumCatRow = rowCount++;\n        } else if (page == PAGE_GHOST) {\n            ghostHeaderRow = rowCount++;\n            ghostMasterRow =\
+        \ rowCount++;\n            if (ghostExpanded) {\n                dontReadRow = rowCount++;\n                dontStoriesRow = rowCount++;\n               \
+        \ dontOnlineRow = rowCount++;\n                dontTypingRow = rowCount++;\n                goOfflineRow = rowCount++;\n            }\n            ghostExtraShadow\
+        \ = rowCount++;\n            readOnInteractRow = rowCount++;\n            scheduleMsgRow = rowCount++;\n            sendSilentRow = rowCount++;\n        \
+        \    storyAlertRow = rowCount++;\n        } else if (page == PAGE_SPY) {\n            spyHeaderRow = rowCount++;\n            saveDeletedRow = rowCount++;\n\
+        \            saveEditedRow = rowCount++;\n            spyInfoRow = rowCount++;\n        } else if (page == PAGE_CUSTOM) {\n            customHeaderRow = rowCount++;\n\
+        \            translucentRow = rowCount++;\n            markColorsRow = rowCount++;\n            customInfoRow = rowCount++;\n        } else if (page == PAGE_PREMIUM)\
+        \ {\n            premHeaderRow = rowCount++;\n            localPremRow = rowCount++;\n            premInfoRow = rowCount++;\n        }\n    }\n\n    private\
+        \ String getTitle() {\n        if (page == PAGE_GHOST) return \"Ghost Mode\";\n        if (page == PAGE_SPY) return \"Anti-Delete & Spy\";\n        if (page\
+        \ == PAGE_CUSTOM) return \"Customization\";\n        if (page == PAGE_PREMIUM) return \"Premium\";\n        return \"OriNGram Preferences\";\n    }\n\n  \
+        \  private int getGhostCount() {\n        int c = 0;\n        if (OrinXPreferences.isDontReadMessages()) c++;\n        if (OrinXPreferences.isDontReadStories())\
+        \ c++;\n        if (OrinXPreferences.isDontSendOnline()) c++;\n        if (OrinXPreferences.isDontSendTyping()) c++;\n        if (OrinXPreferences.isGoOfflineAuto())\
+        \ c++;\n        return c;\n    }\n\n    @Override\n    public View createView(Context context) {\n        actionBar.setBackButtonImage(R.drawable.ic_ab_back);\n\
+        \        actionBar.setAllowOverlayTitle(false);\n        actionBar.setTitle(getTitle());\n        actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick()\
+        \ {\n            @Override\n            public void onItemClick(int id) {\n                if (id == -1) finishFragment();\n            }\n        });\n\n\
+        \        FrameLayout frameLayout = new FrameLayout(context);\n        frameLayout.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));\n  \
+        \      fragmentView = frameLayout;\n\n        listView = new RecyclerListView(context);\n        listView.setLayoutManager(new LinearLayoutManager(context,\
+        \ LinearLayoutManager.VERTICAL, false));\n        listView.setVerticalScrollBarEnabled(false);\n        adapter = new ListAdapter(context);\n        listView.setAdapter(adapter);\n\
+        \        frameLayout.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));\n\n        listView.setOnItemClickListener((view,\
+        \ pos, x, y) -> {\n            if (page == PAGE_HUB) {\n                if (pos == ghostCatRow) presentFragment(new OrinXPreferencesActivity(PAGE_GHOST));\n\
+        \                else if (pos == spyCatRow) presentFragment(new OrinXPreferencesActivity(PAGE_SPY));\n                else if (pos == customCatRow) presentFragment(new\
+        \ OrinXPreferencesActivity(PAGE_CUSTOM));\n                else if (pos == premiumCatRow) presentFragment(new OrinXPreferencesActivity(PAGE_PREMIUM));\n \
+        \               return;\n            }\n            if (pos == ghostMasterRow) {\n                int w = view.getMeasuredWidth();\n                if (w\
+        \ > 0 && x >= w - AndroidUtilities.dp(80)) {\n                    boolean n = !OrinXPreferences.isGhostMode();\n                    OrinXPreferences.setGhostMode(n);\n\
+        \                    OrinXPreferences.setDontReadMessages(n);\n                    OrinXPreferences.setDontReadStories(n);\n                    OrinXPreferences.setDontSendOnline(n);\n\
+        \                    OrinXPreferences.setDontSendTyping(n);\n                    OrinXPreferences.setGoOfflineAuto(n);\n                    adapter.notifyDataSetChanged();\n\
+        \                } else {\n                    ghostExpanded = !ghostExpanded;\n                    updateRows();\n                    adapter.notifyDataSetChanged();\n\
+        \                }\n                return;\n            }\n            if (!(view instanceof TextCheckCell)) return;\n            TextCheckCell cell = (TextCheckCell)\
+        \ view;\n            if (pos == dontReadRow) { boolean n = !OrinXPreferences.isDontReadMessages(); OrinXPreferences.setDontReadMessages(n); cell.setChecked(n);\
+        \ OrinXPreferences.setGhostMode(getGhostCount() > 0); adapter.notifyDataSetChanged(); }\n            else if (pos == dontStoriesRow) { boolean n = !OrinXPreferences.isDontReadStories();\
+        \ OrinXPreferences.setDontReadStories(n); cell.setChecked(n); OrinXPreferences.setGhostMode(getGhostCount() > 0); adapter.notifyDataSetChanged(); }\n    \
+        \        else if (pos == dontOnlineRow) { boolean n = !OrinXPreferences.isDontSendOnline(); OrinXPreferences.setDontSendOnline(n); cell.setChecked(n); OrinXPreferences.setGhostMode(getGhostCount()\
+        \ > 0); adapter.notifyDataSetChanged(); }\n            else if (pos == dontTypingRow) { boolean n = !OrinXPreferences.isDontSendTyping(); OrinXPreferences.setDontSendTyping(n);\
+        \ cell.setChecked(n); OrinXPreferences.setGhostMode(getGhostCount() > 0); adapter.notifyDataSetChanged(); }\n            else if (pos == goOfflineRow) { boolean\
+        \ n = !OrinXPreferences.isGoOfflineAuto(); OrinXPreferences.setGoOfflineAuto(n); cell.setChecked(n); OrinXPreferences.setGhostMode(getGhostCount() > 0); adapter.notifyDataSetChanged();\
+        \ }\n            else if (pos == readOnInteractRow) { boolean n = !OrinXPreferences.isReadOnInteract(); OrinXPreferences.setReadOnInteract(n); cell.setChecked(n);\
+        \ }\n            else if (pos == scheduleMsgRow) { boolean n = !OrinXPreferences.isScheduleMessages(); OrinXPreferences.setScheduleMessages(n); cell.setChecked(n);\
+        \ }\n            else if (pos == sendSilentRow) { boolean n = !OrinXPreferences.isSendWithoutSound(); OrinXPreferences.setSendWithoutSound(n); cell.setChecked(n);\
+        \ }\n            else if (pos == storyAlertRow) { boolean n = !OrinXPreferences.isStoryGhostAlert(); OrinXPreferences.setStoryGhostAlert(n); cell.setChecked(n);\
+        \ }\n            else if (pos == saveDeletedRow) { boolean n = !OrinXPreferences.isSaveDeletedMessages(); OrinXPreferences.setSaveDeletedMessages(n); cell.setChecked(n);\
+        \ }\n            else if (pos == saveEditedRow) { boolean n = !OrinXPreferences.isSaveEditedHistory(); OrinXPreferences.setSaveEditedHistory(n); cell.setChecked(n);\
+        \ }\n            else if (pos == translucentRow) { boolean n = !OrinXPreferences.isTranslucentDeleted(); OrinXPreferences.setTranslucentDeleted(n); cell.setChecked(n);\
+        \ }\n            else if (pos == localPremRow) {\n                boolean n = !OrinXPreferences.isLocalPremium();\n                OrinXPreferences.setLocalPremium(n);\n\
+        \                cell.setChecked(n);\n                UserConfig.getInstance(currentAccount).saveConfig(false);\n            }\n            if (page == PAGE_GHOST)\
+        \ adapter.notifyItemChanged(ghostMasterRow);\n        });\n\n        return fragmentView;\n    }\n\n    @Override\n    public void onResume() {\n        super.onResume();\n\
+        \        if (actionBar != null) actionBar.setTitle(getTitle());\n        if (adapter != null) adapter.notifyDataSetChanged();\n    }\n\n    private class\
+        \ HeroCell extends LinearLayout {\n        HeroCell(Context context) {\n            super(context);\n            setOrientation(VERTICAL);\n            setGravity(Gravity.CENTER_HORIZONTAL);\n\
+        \            setPadding(AndroidUtilities.dp(20), AndroidUtilities.dp(24), AndroidUtilities.dp(20), AndroidUtilities.dp(18));\n\n            ImageView icon\
+        \ = new ImageView(context);\n            icon.setImageResource(R.drawable.extera_outline);\n            icon.setColorFilter(new PorterDuffColorFilter(0xFF9C6BFF,\
+        \ PorterDuff.Mode.SRC_IN));\n            addView(icon, LayoutHelper.createLinear(56, 56, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 10));\n\n            TextView\
+        \ title = new TextView(context);\n            title.setText(\"OriNGram\");\n            title.setTextSize(22);\n            title.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));\n\
+        \            addView(title, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));\n\n            TextView\
+        \ sub = new TextView(context);\n            sub.setText(\"13.2.2 • Cloud Sync Auto-ON\");\n            sub.setTextSize(13);\n            sub.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));\n\
+        \            addView(sub, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 4, 0, 0));\n     \
+        \   }\n    }\n\n    private class ColorPickerCell extends LinearLayout {\n        private final TextView previewBubble;\n        private final TextView previewTime;\n\
+        \        private final ImageView trashPreview;\n        private final LinearLayout dotsRow;\n\n        ColorPickerCell(Context context) {\n            super(context);\n\
+        \            setOrientation(VERTICAL);\n            setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));\n            setPadding(AndroidUtilities.dp(20),\
+        \ AndroidUtilities.dp(14), AndroidUtilities.dp(20), AndroidUtilities.dp(14));\n\n            LinearLayout bubble = new LinearLayout(context);\n          \
+        \  bubble.setOrientation(VERTICAL);\n            GradientDrawable bg = new GradientDrawable();\n            bg.setCornerRadius(AndroidUtilities.dp(14));\n\
+        \            bg.setColor(0x557E57C2);\n            bubble.setBackground(bg);\n            bubble.setPadding(AndroidUtilities.dp(14), AndroidUtilities.dp(10),\
+        \ AndroidUtilities.dp(14), AndroidUtilities.dp(8));\n\n            previewBubble = new TextView(context);\n            previewBubble.setText(\"Deleted message\
+        \ preview...\");\n            previewBubble.setTextSize(14);\n            previewBubble.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));\n\
+        \            bubble.addView(previewBubble);\n\n            LinearLayout meta = new LinearLayout(context);\n            meta.setOrientation(HORIZONTAL);\n\
+        \            meta.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);\n            trashPreview = new ImageView(context);\n            trashPreview.setImageResource(R.drawable.msg_delete);\n\
+        \            meta.addView(trashPreview, LayoutHelper.createLinear(14, 14, Gravity.CENTER_VERTICAL, 0, 0, 4, 0));\n            previewTime = new TextView(context);\n\
+        \            previewTime.setText(\"6:29 AM\");\n            previewTime.setTextSize(11);\n            previewTime.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));\n\
+        \            meta.addView(previewTime);\n            bubble.addView(meta, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT,\
+        \ 0, 4, 0, 0));\n            addView(bubble, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));\n\n          \
+        \  dotsRow = new LinearLayout(context);\n            dotsRow.setOrientation(HORIZONTAL);\n            dotsRow.setGravity(Gravity.CENTER_HORIZONTAL);\n   \
+        \         addView(dotsRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));\n            rebuild();\n        }\n\n      \
+        \  void rebuild() {\n            int selected = OrinXPreferences.getDeletedMarkColor();\n            trashPreview.setColorFilter(new PorterDuffColorFilter(selected,\
+        \ PorterDuff.Mode.SRC_IN));\n            dotsRow.removeAllViews();\n            int size = AndroidUtilities.dp(30);\n            int margin = AndroidUtilities.dp(5);\n\
+        \            for (int c : OrinXPreferences.MARK_COLORS) {\n                View dot = new View(getContext());\n                GradientDrawable d = new GradientDrawable();\n\
+        \                d.setShape(GradientDrawable.OVAL);\n                d.setColor(c);\n                if (c == selected) {\n                    d.setStroke(AndroidUtilities.dp(3),\
+        \ Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));\n                }\n                dot.setBackground(d);\n                LinearLayout.LayoutParams\
+        \ lp = new LinearLayout.LayoutParams(size, size);\n                lp.setMargins(margin, 0, margin, 0);\n                final int color = c;\n          \
+        \      dot.setOnClickListener(v -> {\n                    OrinXPreferences.setDeletedMarkColor(color);\n                    rebuild();\n                });\n\
+        \                dotsRow.addView(dot, lp);\n            }\n        }\n    }\n\n    private class ListAdapter extends RecyclerListView.SelectionAdapter {\n\
+        \        private final Context context;\n        ListAdapter(Context context) { this.context = context; }\n\n        @Override public int getItemCount() {\
+        \ return rowCount; }\n\n        @Override\n        public boolean isEnabled(RecyclerView.ViewHolder holder) {\n            int t = holder.getItemViewType();\n\
+        \            return t == TYPE_CAT || t == TYPE_CHECK;\n        }\n\n        @Override\n        public int getItemViewType(int pos) {\n            if (pos\
+        \ == heroRow) return TYPE_HERO;\n            if (pos == catHeaderRow || pos == ghostHeaderRow || pos == spyHeaderRow || pos == customHeaderRow || pos == premHeaderRow)\
+        \ return TYPE_HEADER;\n            if (pos == ghostCatRow || pos == spyCatRow || pos == customCatRow || pos == premiumCatRow) return TYPE_CAT;\n         \
+        \   if (pos == ghostExtraShadow) return TYPE_SHADOW;\n            if (pos == markColorsRow) return TYPE_COLORS;\n            if (pos == spyInfoRow || pos\
+        \ == customInfoRow || pos == premInfoRow) return TYPE_INFO;\n            return TYPE_CHECK;\n        }\n\n        @Override\n        public RecyclerView.ViewHolder\
+        \ onCreateViewHolder(ViewGroup parent, int viewType) {\n            View v;\n            if (viewType == TYPE_HERO) v = new HeroCell(context);\n         \
+        \   else if (viewType == TYPE_HEADER) { v = new HeaderCell(context); v.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite)); }\n          \
+        \  else if (viewType == TYPE_CAT) { v = new TextCell(context); v.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite)); }\n            else\
+        \ if (viewType == TYPE_SHADOW) v = new ShadowSectionCell(context);\n            else if (viewType == TYPE_COLORS) v = new ColorPickerCell(context);\n    \
+        \        else if (viewType == TYPE_INFO) v = new TextInfoPrivacyCell(context);\n            else { v = new TextCheckCell(context); v.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));\
+        \ }\n            return new RecyclerListView.Holder(v);\n        }\n\n        @Override\n        public void onBindViewHolder(RecyclerView.ViewHolder holder,\
+        \ int pos) {\n            int t = holder.getItemViewType();\n            if (t == TYPE_HEADER) {\n                HeaderCell h = (HeaderCell) holder.itemView;\n\
+        \                if (pos == catHeaderRow) h.setText(\"Categories\");\n                else if (pos == ghostHeaderRow) h.setText(\"Ghost essentials\");\n \
+        \               else if (pos == spyHeaderRow) h.setText(\"Anti-Delete & History\");\n                else if (pos == customHeaderRow) h.setText(\"Deleted\
+        \ Messages Style\");\n                else if (pos == premHeaderRow) h.setText(\"Local Premium\");\n            } else if (t == TYPE_CAT) {\n            \
+        \    TextCell tc = (TextCell) holder.itemView;\n                if (pos == ghostCatRow) tc.setTextAndIcon(\"Ghost Mode\", R.drawable.msg_secret, true);\n\
+        \                else if (pos == spyCatRow) tc.setTextAndIcon(\"Anti-Delete & Spy\", R.drawable.msg_delete, true);\n                else if (pos == customCatRow)\
+        \ tc.setTextAndIcon(\"Customization\", R.drawable.msg_theme, true);\n                else if (pos == premiumCatRow) tc.setTextAndIcon(\"Premium\", R.drawable.msg_fave,\
+        \ false);\n            } else if (t == TYPE_COLORS) {\n                ((ColorPickerCell) holder.itemView).rebuild();\n            } else if (t == TYPE_INFO)\
+        \ {\n                TextInfoPrivacyCell info = (TextInfoPrivacyCell) holder.itemView;\n                if (pos == spyInfoRow) info.setText(\"Deleted photos\
+        \ & videos stay for 3 minutes; after 3 min only caption text remains.\");\n                else if (pos == customInfoRow) info.setText(\"Pick the trash icon\
+        \ color shown next to deleted messages.\");\n                else info.setText(\"Cloud sync runs automatically in the background.\");\n            } else\
+        \ if (t == TYPE_CHECK) {\n                TextCheckCell c = (TextCheckCell) holder.itemView;\n                if (pos == ghostMasterRow) c.setTextAndCheck(\"\
+        Ghost Mode  \" + getGhostCount() + \"/5 \" + (ghostExpanded ? \"▲\" : \"▼\"), OrinXPreferences.isGhostMode(), true);\n                else if (pos == dontReadRow)\
+        \ c.setTextAndCheck(\"Don't Read Messages\", OrinXPreferences.isDontReadMessages(), true);\n                else if (pos == dontStoriesRow) c.setTextAndCheck(\"\
+        Don't Read Stories\", OrinXPreferences.isDontReadStories(), true);\n                else if (pos == dontOnlineRow) c.setTextAndCheck(\"Don't Send Online\"\
+        , OrinXPreferences.isDontSendOnline(), true);\n                else if (pos == dontTypingRow) c.setTextAndCheck(\"Don't Send Typing\", OrinXPreferences.isDontSendTyping(),\
+        \ true);\n                else if (pos == goOfflineRow) c.setTextAndCheck(\"Go Offline Automatically\", OrinXPreferences.isGoOfflineAuto(), false);\n    \
+        \            else if (pos == readOnInteractRow) c.setTextAndCheck(\"Read on Interact\", OrinXPreferences.isReadOnInteract(), true);\n                else\
+        \ if (pos == scheduleMsgRow) c.setTextAndCheck(\"Schedule Messages (~12s)\", OrinXPreferences.isScheduleMessages(), true);\n                else if (pos ==\
+        \ sendSilentRow) c.setTextAndCheck(\"Send without Sound\", OrinXPreferences.isSendWithoutSound(), true);\n                else if (pos == storyAlertRow) c.setTextAndCheck(\"\
+        Story Ghost Mode Alert\", OrinXPreferences.isStoryGhostAlert(), false);\n                else if (pos == saveDeletedRow) c.setTextAndCheck(\"Save Deleted\
+        \ Messages\", OrinXPreferences.isSaveDeletedMessages(), true);\n                else if (pos == saveEditedRow) c.setTextAndCheck(\"Save Edited History\",\
+        \ OrinXPreferences.isSaveEditedHistory(), false);\n                else if (pos == translucentRow) c.setTextAndCheck(\"Translucent Deleted Messages\", OrinXPreferences.isTranslucentDeleted(),\
+        \ false);\n                else if (pos == localPremRow) c.setTextAndCheck(\"Local Premium\", OrinXPreferences.isLocalPremium(), false);\n            }\n\
+        \        }\n    }\n}\nEOF\n\n\ncat <<'EOF' > TMessagesProj/src/main/java/com/orinx/sync/OrinXRelayClient.java\npackage com.orinx.sync;\n\nimport com.orinx.OrinXBuildConfig;\n\
+        import org.json.JSONArray;\nimport org.json.JSONObject;\nimport org.telegram.messenger.AndroidUtilities;\nimport org.telegram.messenger.UserConfig;\nimport\
+        \ org.telegram.tgnet.RequestDelegate;\nimport org.telegram.tgnet.TLObject;\nimport org.telegram.tgnet.TLRPC;\n\nimport java.io.BufferedReader;\nimport java.io.InputStream;\n\
+        import java.io.InputStreamReader;\nimport java.io.OutputStream;\nimport java.net.HttpURLConnection;\nimport java.net.URL;\nimport java.nio.charset.StandardCharsets;\n\
+        import java.util.ArrayList;\nimport java.util.List;\nimport java.util.Set;\nimport java.util.concurrent.ConcurrentHashMap;\nimport java.util.concurrent.ExecutorService;\n\
+        import java.util.concurrent.Executors;\n\npublic class OrinXRelayClient {\n    private static final ExecutorService EXEC = Executors.newSingleThreadExecutor();\n\
+        \    private static final ConcurrentHashMap<String, JSONArray> EMOJI_CACHE = new ConcurrentHashMap<>();\n    private static final ConcurrentHashMap<String,\
+        \ Long> EMOJI_LAST_FETCH_MS = new ConcurrentHashMap<>();\n    private static final ConcurrentHashMap<String, JSONArray> REACTION_CACHE = new ConcurrentHashMap<>();\n\
+        \    private static final ConcurrentHashMap<String, Long> REACTION_LAST_FETCH_MS = new ConcurrentHashMap<>();\n    private static final ConcurrentHashMap<Long,\
+        \ JSONObject> BIZ_CACHE = new ConcurrentHashMap<>();\n    private static final ConcurrentHashMap<String, Integer> LOCAL_TO_SYNC_ID = new ConcurrentHashMap<>();\n\
+        \n    public static int computeSyncMsgId(long dialogId, int msgId, long senderId, int msgDate) {\n        if (dialogId < 0L) {\n            return msgId;\
+        \ // Groups/Channels share identical server msg_id\n        }\n        if (senderId != 0L && msgDate > 0) {\n            int h = (senderId + \":\" + msgDate).hashCode();\n\
+        \            return (h & 0x7fffffff) | 1; // Positive 31-bit int, IDENTICAL on both DM phones\n        }\n        return msgId;\n    }\n\n    public static\
+        \ int getSyncIdForLocal(String dialogKey, int localMsgId) {\n        Integer s = LOCAL_TO_SYNC_ID.get(dialogKey + \":\" + localMsgId);\n        return s !=\
+        \ null && s > 0 ? s : localMsgId;\n    }\n\n    public static long resolveSenderId(long myUid, long dialogId, TLRPC.Message msg) {\n        if (msg == null)\
+        \ return 0L;\n        if (msg.out) return myUid;\n        if (msg.from_id != null && msg.from_id.user_id != 0L) return msg.from_id.user_id;\n        return\
+        \ dialogId > 0L ? dialogId : 0L;\n    }\n\n    private static boolean notEmpty(String s) {\n        return s != null && !s.trim().isEmpty() && !s.startsWith(\"\
+        ${\");\n    }\n\n    private static String trimSlash(String s) {\n        return s.replaceAll(\"/+$\", \"\");\n    }\n\n    public static String canonicalDialogKey(long\
+        \ myUserId, long peerId) {\n        if (peerId > 0L && myUserId > 0L) {\n            long a = Math.min(myUserId, peerId);\n            long b = Math.max(myUserId,\
+        \ peerId);\n            return \"dm:\" + a + \":\" + b;\n        }\n        return \"ch:\" + peerId;\n    }\n\n    public static long extractPeerId(TLRPC.InputPeer\
+        \ peer) {\n        if (peer == null) return 0L;\n        if (peer.user_id != 0L) return peer.user_id;\n        if (peer.chat_id != 0L) return -peer.chat_id;\n\
+        \        if (peer.channel_id != 0L) return -peer.channel_id;\n        return 0L;\n    }\n\n    private static List<String> getEndpoints() {\n        List<String>\
+        \ list = new ArrayList<>();\n        if (notEmpty(OrinXBuildConfig.WORKER_URL)) list.add(trimSlash(OrinXBuildConfig.WORKER_URL.trim()));\n        if (notEmpty(OrinXBuildConfig.FALLBACK_URL))\
+        \ list.add(trimSlash(OrinXBuildConfig.FALLBACK_URL.trim()));\n        return list;\n    }\n\n    private static String request(String method, String pathAndQuery,\
+        \ String jsonBody) {\n        if (!notEmpty(OrinXBuildConfig.APP_KEY)) return null;\n        for (String base : getEndpoints()) {\n            HttpURLConnection\
+        \ conn = null;\n            try {\n                URL url = new URL(base + pathAndQuery);\n                conn = (HttpURLConnection) url.openConnection();\n\
+        \                conn.setRequestMethod(method);\n                conn.setConnectTimeout(8000);\n                conn.setReadTimeout(8000);\n             \
+        \   conn.setRequestProperty(\"X-App-Key\", OrinXBuildConfig.APP_KEY);\n                conn.setRequestProperty(\"Content-Type\", \"application/json\");\n\
+        \                if (jsonBody != null && !\"GET\".equals(method)) {\n                    conn.setDoOutput(true);\n                    byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);\n\
+        \                    try (OutputStream os = conn.getOutputStream()) {\n                        os.write(bytes);\n                    }\n                }\n\
+        \                int code = conn.getResponseCode();\n                InputStream is = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();\n\
+        \                if (is == null) continue;\n                StringBuilder sb = new StringBuilder();\n                try (BufferedReader br = new BufferedReader(new\
+        \ InputStreamReader(is, StandardCharsets.UTF_8))) {\n                    String line;\n                    while ((line = br.readLine()) != null) sb.append(line);\n\
+        \                }\n                if (code >= 200 && code < 300) return sb.toString();\n            } catch (Exception ignored) {\n            } finally\
+        \ {\n                if (conn != null) conn.disconnect();\n            }\n        }\n        return null;\n    }\n\n    // Wrap sendMessage completionBlock\
+        \ to capture real server msg_id and upload custom emojis to D1\n    public static RequestDelegate wrapIfCustomEmojiSend(int currentAccount, TLObject object,\
+        \ final RequestDelegate original) {\n        if (!(object instanceof TLRPC.TL_messages_sendMessage) || original == null) {\n            return original;\n\
+        \        }\n        final TLRPC.TL_messages_sendMessage req = (TLRPC.TL_messages_sendMessage) object;\n        if (req.entities == null || req.entities.isEmpty())\
+        \ {\n            return original;\n        }\n        final ArrayList<TLRPC.MessageEntity> customCopy = new ArrayList<>();\n        for (TLRPC.MessageEntity\
+        \ e : req.entities) {\n            if (e instanceof TLRPC.TL_messageEntityCustomEmoji) {\n                TLRPC.TL_messageEntityCustomEmoji src = (TLRPC.TL_messageEntityCustomEmoji)\
+        \ e;\n                TLRPC.TL_messageEntityCustomEmoji copy = new TLRPC.TL_messageEntityCustomEmoji();\n                copy.offset = src.offset;\n     \
+        \           copy.length = src.length;\n                copy.document_id = src.document_id;\n                customCopy.add(copy);\n            }\n       \
+        \ }\n        if (customCopy.isEmpty()) {\n            return original;\n        }\n        final long myUid = UserConfig.getInstance(currentAccount).getClientUserId();\n\
+        \        final long peerId = extractPeerId(req.peer);\n        final String dialogKey = canonicalDialogKey(myUid, peerId);\n\n        return (response, error)\
+        \ -> {\n            if (error == null && response != null) {\n                try {\n                    int sentMsgId = 0;\n                    int sentDate\
+        \ = 0;\n                    if (response instanceof TLRPC.TL_updateShortSentMessage) {\n                        TLRPC.TL_updateShortSentMessage sm = (TLRPC.TL_updateShortSentMessage)\
+        \ response;\n                        sentMsgId = sm.id;\n                        sentDate = sm.date;\n                    } else if (response instanceof TLRPC.Updates)\
+        \ {\n                        TLRPC.Updates ups = (TLRPC.Updates) response;\n                        sentDate = ups.date;\n                        if (ups.updates\
+        \ != null) {\n                            for (TLRPC.Update u : ups.updates) {\n                                if (u != null && \"TL_updateMessageID\".equals(u.getClass().getSimpleName()))\
+        \ {\n                                    sentMsgId = u.getClass().getField(\"id\").getInt(u);\n                                    break;\n              \
+        \                  }\n                            }\n                        }\n                    }\n                    if (sentMsgId > 0) {\n        \
+        \                int syncId = computeSyncMsgId(peerId, sentMsgId, myUid, sentDate);\n                        LOCAL_TO_SYNC_ID.put(dialogKey + \":\" + sentMsgId,\
+        \ syncId);\n                        saveCustomEmojis(dialogKey, syncId, myUid, customCopy);\n                    }\n                } catch (Exception ignored)\
+        \ {}\n            }\n            original.run(response, error);\n        };\n    }\n\n    public static void saveCustomEmojis(String dialogKey, int msgId,\
+        \ long senderId, ArrayList<TLRPC.MessageEntity> entities) {\n        if (dialogKey == null || msgId <= 0 || entities == null || entities.isEmpty()) return;\n\
+        \        final JSONArray arr = new JSONArray();\n        try {\n            for (TLRPC.MessageEntity e : entities) {\n                if (e instanceof TLRPC.TL_messageEntityCustomEmoji)\
+        \ {\n                    TLRPC.TL_messageEntityCustomEmoji ce = (TLRPC.TL_messageEntityCustomEmoji) e;\n                    JSONObject o = new JSONObject();\n\
+        \                    o.put(\"offset\", ce.offset);\n                    o.put(\"length\", ce.length);\n                    o.put(\"document_id\", ce.document_id);\n\
+        \                    arr.put(o);\n                }\n            }\n        } catch (Exception ignored) {}\n        if (arr.length() == 0) return;\n     \
+        \   final String cacheKey = dialogKey + \":\" + msgId;\n        EMOJI_CACHE.put(cacheKey, arr);\n        EMOJI_LAST_FETCH_MS.put(cacheKey, System.currentTimeMillis());\n\
+        \        EXEC.execute(() -> {\n            try {\n                JSONObject body = new JSONObject();\n                body.put(\"dialog_key\", dialogKey);\n\
+        \                body.put(\"msg_id\", msgId);\n                body.put(\"sender_id\", senderId);\n                body.put(\"entities\", arr);\n        \
+        \        request(\"POST\", \"/emoji\", body.toString());\n            } catch (Exception ignored) {}\n        });\n    }\n\n    private static void rebuildMessageObject(Object\
+        \ msgObj, android.view.View view) {\n        if (msgObj == null) return;\n        try {\n            java.lang.reflect.Field f = msgObj.getClass().getField(\"\
+        emojiOnly\");\n            f.setInt(msgObj, 0);\n        } catch (Exception ignored) {}\n        try {\n            java.lang.reflect.Method mt = msgObj.getClass().getMethod(\"\
+        setType\");\n            mt.invoke(msgObj);\n        } catch (Exception ignored) {}\n        try {\n            java.lang.reflect.Method m1 = msgObj.getClass().getMethod(\"\
+        applyNewText\");\n            m1.invoke(msgObj);\n        } catch (Exception ignored) {}\n        try {\n            java.lang.reflect.Method m2 = msgObj.getClass().getMethod(\"\
+        resetLayout\");\n            m2.invoke(msgObj);\n        } catch (Exception ignored) {}\n        try {\n            java.lang.reflect.Method m3 = msgObj.getClass().getMethod(\"\
+        generateLayout\", TLRPC.User.class);\n            m3.invoke(msgObj, (Object) null);\n        } catch (Exception ignored) {}\n        if (view != null) {\n\
+        \            try { view.requestLayout(); view.invalidate(); } catch (Exception ignored) {}\n        }\n    }\n\n    public static void applyOrFetchEmojisObj(int\
+        \ currentAccount, long dialogId, org.telegram.messenger.MessageObject msgObj, android.view.View view) {\n        if (msgObj == null || msgObj.messageOwner\
+        \ == null) return;\n        final TLRPC.Message msg = msgObj.messageOwner;\n        if (msg.id <= 0 || msg.message == null || msg.message.isEmpty()) return;\n\
+        \        long myUid = UserConfig.getInstance(currentAccount).getClientUserId();\n        final String dialogKey = canonicalDialogKey(myUid, dialogId);\n \
+        \       final long senderId = resolveSenderId(myUid, dialogId, msg);\n        final int syncId = computeSyncMsgId(dialogId, msg.id, senderId, msg.date);\n\
+        \        LOCAL_TO_SYNC_ID.put(dialogKey + \":\" + msg.id, syncId);\n        final String cacheKey = dialogKey + \":\" + syncId;\n\n        JSONArray cached\
+        \ = EMOJI_CACHE.get(cacheKey);\n        if (cached != null && cached.length() > 0) {\n            if (injectEntities(msg, cached)) {\n                rebuildMessageObject(msgObj,\
+        \ view);\n            }\n            return;\n        }\n        long _now = System.currentTimeMillis();\n        Long _lastEm = EMOJI_LAST_FETCH_MS.get(cacheKey);\n\
+        \        if (_lastEm != null && _now - _lastEm < 30_000L) {\n            return;\n        }\n        EMOJI_LAST_FETCH_MS.put(cacheKey, _now);\n        final\
+        \ int targetMsgId = syncId;\n        EXEC.execute(() -> {\n            try {\n                String res = request(\"GET\", \"/emoji?dialog_key=\" + java.net.URLEncoder.encode(dialogKey,\
+        \ \"UTF-8\") + \"&ids=\" + targetMsgId, null);\n                if (res == null) {\n                    EMOJI_LAST_FETCH_MS.remove(cacheKey);\n          \
+        \          return;\n                }\n                JSONObject root = new JSONObject(res);\n                JSONObject emojis = root.optJSONObject(\"emojis\"\
+        );\n                if (emojis != null && emojis.has(String.valueOf(targetMsgId))) {\n                    JSONObject row = emojis.optJSONObject(String.valueOf(targetMsgId));\n\
+        \                    if (row != null) {\n                        JSONArray arr = row.optJSONArray(\"entities\");\n                        if (arr != null\
+        \ && arr.length() > 0) {\n                            EMOJI_CACHE.put(cacheKey, arr);\n                            AndroidUtilities.runOnUIThread(() -> {\n\
+        \                                if (injectEntities(msg, arr)) {\n                                    rebuildMessageObject(msgObj, view);\n              \
+        \                  }\n                            });\n                        }\n                    }\n                }\n            } catch (Exception\
+        \ ignored) {}\n        });\n    }\n\n    public static void applyOrFetchEmojis(int currentAccount, long dialogId, TLRPC.Message msg) {\n        if (msg ==\
+        \ null || msg.id <= 0 || msg.message == null || msg.message.isEmpty()) return;\n        long myUid = UserConfig.getInstance(currentAccount).getClientUserId();\n\
+        \        final String dialogKey = canonicalDialogKey(myUid, dialogId);\n        final String cacheKey = dialogKey + \":\" + msg.id;\n\n        JSONArray cached\
+        \ = EMOJI_CACHE.get(cacheKey);\n        if (cached != null && cached.length() > 0) {\n            injectEntities(msg, cached);\n            return;\n    \
+        \    }\n        long _nowE2 = System.currentTimeMillis();\n        Long _lastEm2 = EMOJI_LAST_FETCH_MS.get(cacheKey);\n        if (_lastEm2 != null && _nowE2\
+        \ - _lastEm2 < 30_000L) {\n            return;\n        }\n        EMOJI_LAST_FETCH_MS.put(cacheKey, _nowE2);\n        final int targetMsgId = msg.id;\n \
+        \       EXEC.execute(() -> {\n            try {\n                String res = request(\"GET\", \"/emoji?dialog_key=\" + java.net.URLEncoder.encode(dialogKey,\
+        \ \"UTF-8\") + \"&ids=\" + targetMsgId, null);\n                if (res == null) return;\n                JSONObject root = new JSONObject(res);\n       \
+        \         JSONObject emojis = root.optJSONObject(\"emojis\");\n                if (emojis != null && emojis.has(String.valueOf(targetMsgId))) {\n        \
+        \            JSONObject row = emojis.optJSONObject(String.valueOf(targetMsgId));\n                    if (row != null) {\n                        JSONArray\
+        \ arr = row.optJSONArray(\"entities\");\n                        if (arr != null && arr.length() > 0) {\n                            EMOJI_CACHE.put(cacheKey,\
+        \ arr);\n                            AndroidUtilities.runOnUIThread(() -> injectEntities(msg, arr));\n                        }\n                    }\n \
+        \               }\n            } catch (Exception ignored) {}\n        });\n    }\n\n    private static boolean injectEntities(TLRPC.Message msg, JSONArray\
+        \ arr) {\n        boolean changed = false;\n        if (msg == null || arr == null) return false;\n        if (msg.entities == null) msg.entities = new ArrayList<>();\n\
+        \        try {\n            for (int i = 0; i < arr.length(); i++) {\n                JSONObject o = arr.getJSONObject(i);\n                long docId = o.optLong(\"\
+        document_id\", 0L);\n                int off = o.optInt(\"offset\", 0);\n                int len = o.optInt(\"length\", 1);\n                if (docId ==\
+        \ 0L) continue;\n                boolean exists = false;\n                for (TLRPC.MessageEntity ex : msg.entities) {\n                    if (ex instanceof\
+        \ TLRPC.TL_messageEntityCustomEmoji && ex.offset == off) {\n                        exists = true;\n                        break;\n                    }\n\
+        \                }\n                if (!exists) {\n                    int msgLen = msg.message != null ? msg.message.length() : 0;\n                   \
+        \ if (msgLen > 0 && off >= 0 && off < msgLen) {\n                        int safeLen = Math.max(1, Math.min(len, msgLen - off));\n                       \
+        \ TLRPC.TL_messageEntityCustomEmoji ce = new TLRPC.TL_messageEntityCustomEmoji();\n                        ce.offset = off;\n                        ce.length\
+        \ = safeLen;\n                        ce.document_id = docId;\n                        msg.entities.add(ce);\n                        changed = true;\n  \
+        \                  }\n                }\n            }\n        } catch (Exception ignored) {}\n        return changed;\n    }\n\n    public static void saveCustomReaction(String\
+        \ dialogKey, int msgId, long userId, long documentId) {\n        java.util.ArrayList<Long> ids = new java.util.ArrayList<>();\n        if (documentId != 0L)\
+        \ ids.add(documentId);\n        saveCustomReactions(dialogKey, msgId, userId, ids);\n    }\n\n    public static void saveCustomReactions(String dialogKey,\
+        \ int msgId, long userId, java.util.ArrayList<Long> documentIds) {\n        if (dialogKey == null || msgId <= 0 || userId == 0L) return;\n        final String\
+        \ cacheKey = dialogKey + \":\" + msgId;\n        final JSONArray docArr = new JSONArray();\n        if (documentIds != null) {\n            for (Long d :\
+        \ documentIds) {\n                if (d != null && d != 0L && docArr.length() < 3) docArr.put(d);\n            }\n        }\n        EXEC.execute(() -> {\n\
+        \            try {\n                JSONObject body = new JSONObject();\n                body.put(\"dialog_key\", dialogKey);\n                body.put(\"\
+        msg_id\", msgId);\n                body.put(\"user_id\", userId);\n                body.put(\"document_ids\", docArr);\n                request(\"POST\",\
+        \ \"/reactions\", body.toString());\n            } catch (Exception ignored) {}\n        });\n        try {\n            JSONArray prev = REACTION_CACHE.get(cacheKey);\n\
+        \            JSONArray list = new JSONArray();\n            if (prev != null) {\n                for (int i = 0; i < prev.length(); i++) {\n             \
+        \       JSONObject existing = prev.optJSONObject(i);\n                    if (existing != null && existing.optLong(\"user_id\", 0L) != userId) {\n       \
+        \                 list.put(existing);\n                    }\n                }\n            }\n            for (int i = 0; i < docArr.length(); i++) {\n\
+        \                JSONObject r = new JSONObject();\n                r.put(\"user_id\", userId);\n                r.put(\"document_id\", docArr.getLong(i));\n\
+        \                list.put(r);\n            }\n            REACTION_CACHE.put(cacheKey, list);\n            REACTION_LAST_FETCH_MS.put(cacheKey, System.currentTimeMillis());\n\
+        \        } catch (Exception ignored) {}\n    }\n\n    private static boolean injectReactions(TLRPC.Message msg, JSONArray arr, long myUid) {\n        if (msg\
+        \ == null || arr == null) return false;\n        boolean changed = false;\n        try {\n            java.util.LinkedHashMap<Long, Integer> counts = new\
+        \ java.util.LinkedHashMap<>();\n            java.util.Set<Long> myChosen = new java.util.HashSet<>();\n            for (int i = 0; i < arr.length(); i++)\
+        \ {\n                JSONObject o = arr.optJSONObject(i);\n                if (o == null) continue;\n                long docId = o.optLong(\"document_id\"\
+        , 0L);\n                long uid = o.optLong(\"user_id\", 0L);\n                if (docId == 0L) continue;\n                counts.put(docId, (counts.containsKey(docId)\
+        \ ? counts.get(docId) : 0) + 1);\n                if (uid == myUid) myChosen.add(docId);\n            }\n            if (counts.isEmpty()) {\n           \
+        \     if (msg.reactions != null && msg.reactions.results != null) {\n                    boolean removed = msg.reactions.results.removeIf(rc -> rc != null\
+        \ && rc.reaction instanceof TLRPC.TL_reactionCustomEmoji);\n                    if (removed) changed = true;\n                }\n                return changed;\n\
+        \            }\n            if (msg.reactions == null) {\n                msg.reactions = new TLRPC.TL_messageReactions();\n                msg.flags |= 1048576;\n\
+        \            }\n            if (msg.reactions.results == null) {\n                msg.reactions.results = new ArrayList<>();\n            }\n            boolean\
+        \ removed = msg.reactions.results.removeIf(rc -> rc != null && rc.reaction instanceof TLRPC.TL_reactionCustomEmoji && !counts.containsKey(((TLRPC.TL_reactionCustomEmoji)\
+        \ rc.reaction).document_id));\n            if (removed) changed = true;\n\n            int orderIdx = 0;\n            for (java.util.Map.Entry<Long, Integer>\
+        \ entry : counts.entrySet()) {\n                long docId = entry.getKey();\n                int cnt = entry.getValue();\n                boolean chosen\
+        \ = myChosen.contains(docId);\n                TLRPC.ReactionCount found = null;\n                for (TLRPC.ReactionCount rc : msg.reactions.results) {\n\
+        \                    if (rc != null && rc.reaction instanceof TLRPC.TL_reactionCustomEmoji) {\n                        if (((TLRPC.TL_reactionCustomEmoji)\
+        \ rc.reaction).document_id == docId) {\n                            found = rc;\n                            break;\n                        }\n         \
+        \           }\n                }\n                if (found == null) {\n                    TLRPC.TL_reactionCount rc = new TLRPC.TL_reactionCount();\n  \
+        \                  TLRPC.TL_reactionCustomEmoji ce = new TLRPC.TL_reactionCustomEmoji();\n                    ce.document_id = docId;\n                  \
+        \  rc.reaction = ce;\n                    rc.count = cnt;\n                    rc.chosen = chosen;\n                    rc.chosen_order = chosen ? orderIdx++\
+        \ : -1;\n                    msg.reactions.results.add(rc);\n                    changed = true;\n                } else if (found.count != cnt || found.chosen\
+        \ != chosen) {\n                    found.count = cnt;\n                    found.chosen = chosen;\n                    changed = true;\n                }\n\
+        \            }\n        } catch (Exception ignored) {}\n        return changed;\n    }\n\n    public static void applyOrFetchReactionsObj(int currentAccount,\
+        \ long dialogId, org.telegram.messenger.MessageObject msgObj, android.view.View view) {\n        if (msgObj == null || msgObj.messageOwner == null) return;\n\
+        \        final TLRPC.Message msg = msgObj.messageOwner;\n        if (msg.id <= 0) return;\n        final long myUid = UserConfig.getInstance(currentAccount).getClientUserId();\n\
+        \        final String dialogKey = canonicalDialogKey(myUid, dialogId);\n        final long senderId = resolveSenderId(myUid, dialogId, msg);\n        final\
+        \ int syncId = computeSyncMsgId(dialogId, msg.id, senderId, msg.date);\n        LOCAL_TO_SYNC_ID.put(dialogKey + \":\" + msg.id, syncId);\n        final String\
+        \ cacheKey = dialogKey + \":\" + syncId;\n\n        JSONArray cached = REACTION_CACHE.get(cacheKey);\n        if (cached != null && cached.length() > 0) {\n\
+        \            if (injectReactions(msg, cached, myUid)) {\n                rebuildMessageObject(msgObj, view);\n            }\n        }\n        long _nowR\
+        \ = System.currentTimeMillis();\n        Long _lastRx = REACTION_LAST_FETCH_MS.get(cacheKey);\n        if (_lastRx != null && _nowR - _lastRx < 15_000L) {\n\
+        \            return;\n        }\n        REACTION_LAST_FETCH_MS.put(cacheKey, _nowR);\n        final int targetMsgId = syncId;\n        EXEC.execute(() ->\
+        \ {\n            try {\n                String res = request(\"GET\", \"/reactions?dialog_key=\" + java.net.URLEncoder.encode(dialogKey, \"UTF-8\") + \"&ids=\"\
+        \ + targetMsgId, null);\n                if (res == null) return;\n                JSONObject root = new JSONObject(res);\n                JSONObject rxMap\
+        \ = root.optJSONObject(\"reactions\");\n                if (rxMap != null && rxMap.has(String.valueOf(targetMsgId))) {\n                    JSONArray arr\
+        \ = rxMap.optJSONArray(String.valueOf(targetMsgId));\n                    if (arr != null && arr.length() > 0) {\n                        REACTION_CACHE.put(cacheKey,\
+        \ arr);\n                        AndroidUtilities.runOnUIThread(() -> {\n                            if (injectReactions(msg, arr, myUid)) {\n           \
+        \                     rebuildMessageObject(msgObj, view);\n                            }\n                        });\n                        return;\n \
+        \                   }\n                }\n                REACTION_CACHE.put(cacheKey, new JSONArray());\n            } catch (Exception ignored) {}\n   \
+        \     });\n    }\n\n    public static void saveBusinessExtra(long userId, String kind, String payloadJson) {\n        if (userId == 0L) return;\n        EXEC.execute(()\
+        \ -> {\n            try {\n                JSONObject body = new JSONObject();\n                body.put(\"user_id\", userId);\n                if (\"away\"\
+        .equals(kind)) {\n                    body.put(\"away_enabled\", true);\n                    body.put(\"away_message\", payloadJson != null ? payloadJson\
+        \ : \"\");\n                } else if (\"greeting\".equals(kind)) {\n                    body.put(\"greeting_enabled\", true);\n                    body.put(\"\
+        greeting_message\", payloadJson != null ? payloadJson : \"\");\n                } else if (\"intro\".equals(kind)) {\n                    body.put(\"intro_title\"\
+        , payloadJson != null ? payloadJson : \"\");\n                }\n                request(\"POST\", \"/business\", body.toString());\n            } catch (Exception\
+        \ ignored) {}\n        });\n    }\n\n    public static void fetchBusinessExtra(long userId) {\n        if (userId == 0L) return;\n        EXEC.execute(()\
+        \ -> {\n            try {\n                String res = request(\"GET\", \"/business?ids=\" + userId, null);\n                if (res == null) return;\n \
+        \               JSONObject root = new JSONObject(res);\n                JSONObject biz = root.optJSONObject(\"business\");\n                if (biz != null\
+        \ && biz.has(String.valueOf(userId))) {\n                    BIZ_CACHE.put(userId, biz.getJSONObject(String.valueOf(userId)));\n                }\n      \
+        \      } catch (Exception ignored) {}\n        });\n    }\n\n    public static JSONObject getCachedBusiness(long userId) {\n        return BIZ_CACHE.get(userId);\n\
+        \    }\n}\nEOF\n\n"
+    - name: Rebrand app to OriNGram (name, header, package ID, WebP icon)
+      run: "python3 -m pip install --quiet pillow\npython3 - <<'PY'\nimport os, re, glob\nfrom PIL import Image\n\nreport = []\n\n# 1. gradle.properties APP_PACKAGE\
+        \ -> com.orinx.oringram (no quotes!)\npkg_changed = 0\nfor cfg in [\"gradle.properties\", \"TMessagesProj/build.gradle\", \"build.gradle\"]:\n    if not os.path.exists(cfg):\n\
+        \        continue\n    g = open(cfg, encoding=\"utf-8\").read()\n    g_new, n = re.subn(\n        r\"((?:APP_PACKAGE|PACKAGE_NAME|applicationId)\\s*(?:=\\\
+        s*|\\s+)['\\\"]?)com\\.exteragram\\.messenger(['\\\"]?)\",\n        r\"\\1com.orinx.oringram\\2\",\n        g\n    )\n    if n > 0:\n        open(cfg, \"\
+        w\", encoding=\"utf-8\").write(g_new)\n        report.append(f\"- APPLIED `APP_PACKAGE -> com.orinx.oringram` ({n}x) in `{cfg}`\")\n        pkg_changed +=\
+        \ n\n\nif pkg_changed > 0:\n    for gs in glob.glob(\"TMessagesProj/**/google-services.json\", recursive=True):\n        s = open(gs, encoding=\"utf-8\").read()\n\
+        \        if \"com.exteragram.messenger\" in s:\n            open(gs, \"w\", encoding=\"utf-8\").write(s.replace(\"com.exteragram.messenger\", \"com.orinx.oringram\"\
+        ))\n            report.append(f\"- UPDATED `{gs}` -> `com.orinx.oringram`\")\nelse:\n    report.append(\"- WARN: `com.exteragram.messenger` not changed in\
+        \ gradle files; kept `google-services.json` unchanged\")\n\n# 2. AppName / Page1Title / exteraAppName (HeaderTitle) -> OriNGram\nstrings_xml = \"TMessagesProj/src/main/res/values/strings.xml\"\
+        \nif os.path.exists(strings_xml):\n    sx = open(strings_xml, encoding=\"utf-8\").read()\n    sx_new = re.sub(r'(<string name=\"AppName\"[^>]*>)[^<]*(</string>)',\
+        \ r'\\1OriNGram\\2', sx)\n    sx_new = re.sub(r'(<string name=\"Page1Title\"[^>]*>)[^<]*(</string>)', r'\\1OriNGram\\2', sx_new)\n    if sx_new != sx:\n \
+        \       open(strings_xml, \"w\", encoding=\"utf-8\").write(sx_new)\n        report.append(\"- APPLIED `AppName / Page1Title -> OriNGram` in `values/strings.xml`\"\
+        )\n\nextera_xml = \"TMessagesProj/src/main/res/values/extera.xml\"\nif os.path.exists(extera_xml):\n    ex = open(extera_xml, encoding=\"utf-8\").read()\n\
+        \    ex_new = re.sub(r'(<string name=\"exteraAppName\"[^>]*>)[^<]*(</string>)', r'\\1OriNGram\\2', ex)\n    if ex_new != ex:\n        open(extera_xml, \"\
+        w\", encoding=\"utf-8\").write(ex_new)\n        report.append(\"- APPLIED `exteraAppName (HeaderTitle) -> OriNGram` in `values/extera.xml`\")\n\n# 3. Replace\
+        \ ALL launcher icons (drawable-*/ic_launcher_dr.webp + any mipmap launcher)\nicon_src = \"orinx_icon.png\"\nreplaced = 0\nif os.path.exists(icon_src):\n \
+        \   img = Image.open(icon_src).convert(\"RGBA\")\n    targets = sorted(\n        glob.glob(\"TMessagesProj/src/main/res/drawable-*/ic_launcher*.webp\") +\n\
+        \        glob.glob(\"TMessagesProj/src/main/res/drawable-*/ic_launcher*.png\") +\n        glob.glob(\"TMessagesProj/src/main/res/mipmap-*/ic_launcher*.webp\"\
+        ) +\n        glob.glob(\"TMessagesProj/src/main/res/mipmap-*/ic_launcher*.png\")\n    )\n    for t in targets:\n        try:\n            with Image.open(t)\
+        \ as orig:\n                w, h = orig.size\n            resized = img.resize((w, h), Image.LANCZOS)\n            if t.lower().endswith(\".webp\"):\n   \
+        \             resized.save(t, \"WEBP\", quality=95)\n            else:\n                resized.save(t, \"PNG\")\n            replaced += 1\n            report.append(f\"\
+        - ICON `{t}` ({w}x{h})\")\n        except Exception as e:\n            report.append(f\"- ICON ERROR `{t}`: {e}\")\n    report.append(f\"- APPLIED `orinx_icon.png`\
+        \ to **{replaced}** launcher icon file(s)\")\nelse:\n    report.append(\"- WARN: `orinx_icon.png` missing at repo root\")\n\n\n# 4. Generate guaranteed mipmap-*/oringram_icon.png\
+        \ + round & point ALL AndroidManifest.xml to it!\nfrom PIL import ImageDraw\nif os.path.exists(\"orinx_icon.png\"):\n    base_img = Image.open(\"orinx_icon.png\"\
+        ).convert(\"RGBA\")\n    densities = [(\"mdpi\", 48), (\"hdpi\", 72), (\"xhdpi\", 96), (\"xxhdpi\", 144), (\"xxxhdpi\", 192)]\n    for dname, sz in densities:\n\
+        \        mdir = f\"TMessagesProj/src/main/res/mipmap-{dname}\"\n        os.makedirs(mdir, exist_ok=True)\n        sq = base_img.resize((sz, sz), Image.LANCZOS)\n\
+        \        sq.save(f\"{mdir}/oringram_icon.png\", \"PNG\")\n        mask = Image.new(\"L\", (sz, sz), 0)\n        ImageDraw.Draw(mask).ellipse((0, 0, sz - 1,\
+        \ sz - 1), fill=255)\n        rnd = Image.new(\"RGBA\", (sz, sz), (0, 0, 0, 0))\n        rnd.paste(sq, (0, 0), mask)\n        rnd.save(f\"{mdir}/oringram_icon_round.png\"\
+        , \"PNG\")\n    report.append(\"- GENERATED `mipmap-*/oringram_icon.png` & `oringram_icon_round.png` (mdpi..xxxhdpi)\")\n\n    # Overwrite any existing generated\
+        \ mipmap ic_launcher* anywhere under TMessagesProj\n    for extra in glob.glob(\"TMessagesProj/**/res/mipmap-*/ic_launcher*.png\", recursive=True) + glob.glob(\"\
+        TMessagesProj/**/res/mipmap-*/ic_launcher*.webp\", recursive=True):\n        try:\n            with Image.open(extra) as ex_im:\n                ew, eh =\
+        \ ex_im.size\n            out_im = base_img.resize((ew, eh), Image.LANCZOS)\n            if extra.lower().endswith(\".webp\"):\n                out_im.save(extra,\
+        \ \"WEBP\", quality=95)\n            else:\n                out_im.save(extra, \"PNG\")\n            replaced += 1\n        except Exception:\n          \
+        \  pass\n\n    # Force ALL manifests to point to @mipmap/oringram_icon / @mipmap/oringram_icon_round\n    for mf in [\"TMessagesProj/src/main/AndroidManifest.xml\"\
+        , \"TMessagesProj/config/release/AndroidManifest.xml\", \"TMessagesProj/config/debug/AndroidManifest.xml\"]:\n        if os.path.exists(mf):\n           \
+        \ mt = open(mf, encoding=\"utf-8\").read()\n            mt2 = mt.replace('android:roundIcon=\"@mipmap/ic_launcher_round\"', 'android:roundIcon=\"@mipmap/oringram_icon_round\"\
+        ')\n            mt2 = mt2.replace('android:roundIcon=\"@mipmap/ic_launcher_beta\"', 'android:roundIcon=\"@mipmap/oringram_icon_round\"')\n            mt2\
+        \ = mt2.replace('android:icon=\"@mipmap/ic_launcher_beta\"', 'android:icon=\"@mipmap/oringram_icon\"')\n            mt2 = mt2.replace('android:icon=\"@mipmap/ic_launcher\"\
+        ', 'android:icon=\"@mipmap/oringram_icon\"')\n            if mt2 != mt:\n                open(mf, \"w\", encoding=\"utf-8\").write(mt2)\n                report.append(f\"\
+        - PATCHED manifest icons in `{mf}` -> `@mipmap/oringram_icon`\")\n\ntext = \"### OriNGram Rebrand Report\\n\\n\" + \"\\n\".join(report) + \"\\n\"\nprint(text)\n\
+        sp = os.environ.get(\"GITHUB_STEP_SUMMARY\")\nif sp:\n    with open(sp, \"a\", encoding=\"utf-8\") as f:\n        f.write(text)\nPY"
+    - name: Apply exact OrinX source hooks (all verified)
+      run: "python3 - <<'PY'\nimport os, re\n\nreport = []\n\ndef replace_once(path, old, new, label, required=True):\n    if not os.path.exists(path):\n        raise\
+        \ SystemExit(f\"MISSING FILE: {path}\")\n    src = open(path, encoding=\"utf-8\").read()\n    if old not in src:\n        if required:\n            raise\
+        \ SystemExit(f\"PATTERN NOT FOUND for {label} in {path}\")\n        report.append(f\"- NOT MATCHED `{label}` in `{path}`\")\n        return False\n    src\
+        \ = src.replace(old, new, 1)\n    with open(path, \"w\", encoding=\"utf-8\") as f:\n        f.write(src)\n    report.append(f\"- APPLIED `{label}` in `{path}`\"\
+        )\n    return True\n\ndef regex_once(path, pattern, repl, label, required=True):\n    if not os.path.exists(path):\n        raise SystemExit(f\"MISSING FILE:\
+        \ {path}\")\n    src = open(path, encoding=\"utf-8\").read()\n    new_src, n = re.subn(pattern, repl, src, count=1)\n    if n == 0 or new_src == src:\n  \
+        \      if required:\n            raise SystemExit(f\"REGEX NOT MATCHED for {label} in {path}\")\n        report.append(f\"- NOT MATCHED `{label}` in `{path}`\"\
+        )\n        return False\n    with open(path, \"w\", encoding=\"utf-8\") as f:\n        f.write(new_src)\n    report.append(f\"- APPLIED `{label}` in `{path}`\"\
+        )\n    return True\n\ncm = \"TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java\"\nmc = \"TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java\"\
+        \nuc = \"TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java\"\nmp = \"TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt\"\
+        \n\n# 1. Init in ApplicationLoader.onCreate (verified exact)\nreplace_once(\n    \"TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java\"\
+        ,\n    \"        if (AppProcess.isPluginAnalyzer()) {\\n            return;\\n        }\",\n    \"        if (AppProcess.isPluginAnalyzer()) {\\n        \
+        \    return;\\n        }\\n        com.orinx.OrinXPreferences.init(applicationContext);\",\n    \"OrinXPreferences.init\"\n)\n\n# 2. Central ConnectionsManager.sendRequest\
+        \ intercepts (BLOCKS PREMIUM_ACCOUNT_REQUIRED globally!)\nreplace_once(\n    cm,\n    \"public int sendRequest(TLObject object, RequestDelegate completionBlock)\
+        \ {\\n        return sendRequest(object, completionBlock, null, 0);\",\n    \"public int sendRequest(TLObject object, RequestDelegate completionBlock) {\\\
+        n        if (com.orinx.OrinXLocalProfile.interceptRequest(currentAccount, object, completionBlock)) {\\n            return 0;\\n        }\\n        return\
+        \ sendRequest(object, completionBlock, null, 0);\",\n    \"Central Intercept: sendRequest(obj, cb)\"\n)\nreplace_once(\n    cm,\n    \"public int sendRequest(TLObject\
+        \ object, RequestDelegate completionBlock, int flags) {\\n        return sendRequest(object, completionBlock, null, null, null, flags, DEFAULT_DATACENTER_ID,\
+        \ ConnectionTypeGeneric, true);\",\n    \"public int sendRequest(TLObject object, RequestDelegate completionBlock, int flags) {\\n        if (com.orinx.OrinXLocalProfile.interceptRequest(currentAccount,\
+        \ object, completionBlock)) {\\n            return 0;\\n        }\\n        return sendRequest(object, completionBlock, null, null, null, flags, DEFAULT_DATACENTER_ID,\
+        \ ConnectionTypeGeneric, true);\",\n    \"Central Intercept: sendRequest(obj, cb, flags)\"\n)\nreplace_once(\n    cm,\n    \"public int sendRequest(TLObject\
+        \ object, RequestDelegate completionBlock, QuickAckDelegate quickAckBlock, int flags) {\\n        return sendRequest(object, completionBlock, null, quickAckBlock,\
+        \ null, flags, DEFAULT_DATACENTER_ID, ConnectionTypeGeneric, true);\",\n    \"public int sendRequest(TLObject object, RequestDelegate completionBlock, QuickAckDelegate\
+        \ quickAckBlock, int flags) {\\n        if (com.orinx.OrinXLocalProfile.interceptRequest(currentAccount, object, completionBlock)) {\\n            return\
+        \ 0;\\n        }\\n        return sendRequest(object, completionBlock, null, quickAckBlock, null, flags, DEFAULT_DATACENTER_ID, ConnectionTypeGeneric, true);\"\
+        ,\n    \"Central Intercept: sendRequest(obj, cb, quickAck, flags)\"\n)\n\n# 3. UserConfig.isPremium() & getCurrentUser() overlay (verified exact)\nregex_once(\n\
+        \    uc,\n    r\"(public boolean isPremium\\(\\)\\s*\\{)\",\n    r'\\1\\n        if (com.orinx.OrinXPreferences.isLocalPremiumEnabled()) { StackTraceElement[]\
+        \ _st = Thread.currentThread().getStackTrace(); boolean _isFolder = false; for (int _i = 0; _i < Math.min(_st.length, 8); _i++) { String _cn = _st[_i].getClassName();\
+        \ if (_cn.contains(\"DialogsActivity\") || _cn.contains(\"FilterTabsView\") || _cn.contains(\"FiltersSetupActivity\")) { _isFolder = true; break; } } if (!_isFolder)\
+        \ return true; }',\n    \"UserConfig.isPremium\"\n)\nreplace_once(\n    uc,\n    \"public TLRPC.User getCurrentUser() {\\n        synchronized (sync) {\\\
+        n            return currentUser;\\n        }\\n    }\",\n    \"public TLRPC.User getCurrentUser() {\\n        synchronized (sync) {\\n            if (currentUser\
+        \ != null) {\\n                com.orinx.OrinXLocalProfile.applyToUser(currentUser);\\n            }\\n            return currentUser;\\n        }\\n    }\"\
+        ,\n    \"UserConfig.getCurrentUser overlay\"\n)\n\n# 4. MessagesController.getUser & getUserFull overlay (verified exact lines 6803 & 7378)\nreplace_once(\n\
+        \    mc,\n    \"public TLRPC.User getUser(Long id) {\\n        if (id == 0) {\\n            return UserConfig.getInstance(currentAccount).getCurrentUser();\\\
+        n        }\\n        return users.get(id);\\n    }\",\n    \"public TLRPC.User getUser(Long id) {\\n        if (id == 0) {\\n            return UserConfig.getInstance(currentAccount).getCurrentUser();\\\
+        n        }\\n        TLRPC.User orinxU = users.get(id);\\n        if (orinxU != null) {\\n            com.orinx.OrinXLocalProfile.applyToUser(orinxU);\\n\
+        \        }\\n        return orinxU;\\n    }\",\n    \"MessagesController.getUser overlay\"\n)\nreplace_once(\n    mc,\n    \"public TLRPC.UserFull getUserFull(long\
+        \ uid) {\\n        return fullUsers.get(uid);\\n    }\",\n    \"public TLRPC.UserFull getUserFull(long uid) {\\n        TLRPC.UserFull orinxF = fullUsers.get(uid);\\\
+        n        if (orinxF != null) {\\n            com.orinx.OrinXLocalProfile.applyToUserFull(uid, orinxF);\\n        }\\n        return orinxF;\\n    }\",\n \
+        \   \"MessagesController.getUserFull overlay\"\n)\n\n# 5. MainPreferencesActivity.kt native OrinX Preferences button (verified exact)\nreplace_once(mp, \"\
+        \        OTHER_CATEGORY,\", \"        OTHER_CATEGORY,\\n        ORINX_PREFERENCES,\", \"PreferenceItem.ORINX_PREFERENCES\")\nreplace_once(\n    mp,\n    'items.add(uButton(PreferenceItem.OTHER_CATEGORY,\
+        \ getString(R.string.LocalOther), R.drawable.msg_fave, linkAlias = \"other\"))',\n    'items.add(uButton(PreferenceItem.OTHER_CATEGORY, getString(R.string.LocalOther),\
+        \ R.drawable.msg_fave, linkAlias = \"other\"))\\n        items.add(uButton(PreferenceItem.ORINX_PREFERENCES, \"OrinX Preferences\", R.drawable.msg_fave, linkAlias\
+        \ = \"orinx\"))',\n    \"MainPreferencesActivity fillItems OrinX button\"\n)\nreplace_once(\n    mp,\n    \"PreferenceItem.GENERAL_CATEGORY -> presentFragment(GeneralPreferencesActivity())\"\
+        ,\n    \"PreferenceItem.GENERAL_CATEGORY -> presentFragment(GeneralPreferencesActivity())\\n            PreferenceItem.ORINX_PREFERENCES -> presentFragment(com.orinx.OrinXPreferencesActivity())\"\
+        ,\n    \"MainPreferencesActivity onClick OrinX\"\n)\n\n# 6. Ghost Mode hooks (ALL 3 verified!)\nreplace_once(\n    mc,\n    \"public void markDialogAsRead(long\
+        \ dialogId, int maxPositiveId, int maxNegativeId, int maxDate, boolean popup, long threadId, int countDiff, boolean readNow, int scheduledCount) {\",\n  \
+        \  \"public void markDialogAsRead(long dialogId, int maxPositiveId, int maxNegativeId, int maxDate, boolean popup, long threadId, int countDiff, boolean readNow,\
+        \ int scheduledCount) {\\n        if (com.orinx.OrinXPreferences.shouldDontReadMessages()) {\\n            return;\\n        }\",\n    \"Ghost Mode: markDialogAsRead\"\
+        \n)\nreplace_once(\n    mc,\n    \"TLRPC.TL_messages_setTyping req = new TLRPC.TL_messages_setTyping();\",\n    \"if (com.orinx.OrinXPreferences.shouldDontSendTyping())\
+        \ {\\n                return false;\\n            }\\n            TLRPC.TL_messages_setTyping req = new TLRPC.TL_messages_setTyping();\",\n    \"Ghost Mode:\
+        \ setTyping\"\n)\nregex_once(\n    mc,\n    r\"(TL_account\\.updateStatus\\s+req\\s*=\\s*new\\s+TL_account\\.updateStatus\\(\\);\\s*req\\.offline\\s*=\\s*)false;\"\
+        ,\n    r\"\\1com.orinx.OrinXPreferences.shouldDontSendOnline();\",\n    \"Ghost Mode: updateStatus offline\",\n    required=False\n)\n\n\n# --- NEW VERIFIED\
+        \ HOOKS (Story Ghost Mode, Trash Icon Mark, Settings row) ---\nsc = \"TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java\"\nif os.path.exists(sc):\n\
+        \    replace_once(\n        sc,\n        \"public boolean markStoryAsRead(TL_stories.PeerStories userStories, TL_stories.StoryItem storyItem, boolean profile)\
+        \ {\",\n        \"public boolean markStoryAsRead(TL_stories.PeerStories userStories, TL_stories.StoryItem storyItem, boolean profile) {\\n        if (com.orinx.OrinXPreferences.shouldBlockStoryRead())\
+        \ { return false; }\",\n        \"Ghost Mode: StoriesController.markStoryAsRead\",\n        required=False\n    )\n\ncmc = \"TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java\"\
+        \nif os.path.exists(cmc):\n    replace_once(\n        cmc,\n        \"currentTimeString = new SpannableStringBuilder(timeString);\",\n        \"currentTimeString\
+        \ = new SpannableStringBuilder(timeString);\\n        if (currentMessageObject != null && com.orinx.OrinXPreferences.isMessageDeleted(currentMessageObject.getDialogId(),\
+        \ currentMessageObject.getId())) {\\n            currentTimeString = new SpannableStringBuilder(android.text.TextUtils.concat(com.orinx.OrinXPreferences.buildTrashSpan(getContext()),\
+        \ currentTimeString));\\n            if (com.orinx.OrinXPreferences.isTranslucentDeleted()) { setAlpha(0.62f); } else { setAlpha(1.0f); }\\n        } else\
+        \ { setAlpha(1.0f); }\",\n        \"Deleted Mark: ChatMessageCell trash icon\",\n        required=False\n    )\n\n\n# --- SETTINGS ACTIVITY (Image 2: OriNGram\
+        \ Preferences right under exteraGram Preferences) ---\nsa = \"TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java\"\nif os.path.exists(sa):\n\
+        \    replace_once(\n        sa,\n        \"items.add(SettingCell.Factory.of(-1, 0xFFE83030, 0xFFE83030, Theme.isCurrentThemeMonet() ? R.drawable.ic_foreground_solid\
+        \ : R.drawable.ic_foreground, getString(R.string.Preferences)));\",\n        \"items.add(SettingCell.Factory.of(-1, 0xFFE83030, 0xFFE83030, Theme.isCurrentThemeMonet()\
+        \ ? R.drawable.ic_foreground_solid : R.drawable.ic_foreground, getString(R.string.Preferences)));\\n        items.add(SettingCell.Factory.of(-9001, 0xFF7E57C2,\
+        \ 0xFF7E57C2, R.drawable.extera_outline, \\\"OriNGram Preferences\\\"));\",\n        \"SettingsActivity row: OriNGram Preferences under exteraGram Preferences\"\
+        ,\n        required=False\n    )\n    replace_once(\n        sa,\n        \"case -1:\\n                presentSettingFragment(new MainPreferencesActivity());\\\
+        n                break;\",\n        \"case -1:\\n                presentSettingFragment(new MainPreferencesActivity());\\n                break;\\n      \
+        \      case -9001:\\n                presentSettingFragment(new com.orinx.OrinXPreferencesActivity());\\n                break;\",\n        \"SettingsActivity\
+        \ click: open OrinXPreferencesActivity\",\n        required=False\n    )\n\n# --- ANTI-DELETE STORAGE KEEP (keep deleted messages visible instead of deleting\
+        \ from DB) ---\nreplace_once(\n    mc,\n    \"ArrayList<Long> dialogIds = getMessagesStorage().markMessagesAsDeleted(key, arrayList, false, true, 0, 0);\"\
+        ,\n    \"ArrayList<Long> dialogIds;\\n                        if (com.orinx.OrinXPreferences.isSaveDeletedMessages()) {\\n                            for\
+        \ (int _oi = 0; _oi < arrayList.size(); _oi++) {\\n                                com.orinx.OrinXPreferences.markMessageDeleted(key, arrayList.get(_oi),\
+        \ false);\\n                            }\\n                            dialogIds = new ArrayList<>();\\n                        } else {\\n             \
+        \               dialogIds = getMessagesStorage().markMessagesAsDeleted(key, arrayList, false, true, 0, 0);\\n                        }\",\n    \"Anti-Delete:\
+        \ preserve deleted messages (MessagesController:21558)\",\n    required=False\n)\nreplace_once(\n    mc,\n    \"ArrayList<Long> dialogIds = getMessagesStorage().markMessagesAsDeleted(dialogId,\
+        \ ids, false, true, 0, 0);\",\n    \"ArrayList<Long> dialogIds;\\n                        if (com.orinx.OrinXPreferences.isSaveDeletedMessages()) {\\n   \
+        \                         for (int _oi = 0; _oi < ids.size(); _oi++) {\\n                                com.orinx.OrinXPreferences.markMessageDeleted(dialogId,\
+        \ ids.get(_oi), false);\\n                            }\\n                            dialogIds = new ArrayList<>();\\n                        } else {\\\
+        n                            dialogIds = getMessagesStorage().markMessagesAsDeleted(dialogId, ids, false, true, 0, 0);\\n                        }\",\n  \
+        \  \"Anti-Delete: preserve channel deleted messages (MessagesController:17862)\",\n    required=False\n)\n\n# --- TRANSLUCENT DELETED MESSAGES (Image 5) ---\n\
+        cmc2 = \"TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java\"\nif os.path.exists(cmc2):\n    replace_once(\n        cmc2,\n        \"\
+        public void setMessageObject(MessageObject messageObject,\\n                                 MessageObject.GroupedMessages groupedMessages,\\n           \
+        \                      boolean bottomNear,\\n                                 boolean topNear,\",\n        \"public void setMessageObject(MessageObject messageObject,\\\
+        n                                 MessageObject.GroupedMessages groupedMessages,\\n                                 boolean bottomNear,\\n               \
+        \                  boolean topNear,\",\n        \"Check setMessageObject\",\n        required=False\n    )\n\n\n# --- ANTI-DELETE UI KEEP: prevent NotificationCenter.messagesDeleted\
+        \ from hiding kept messages ---\nif os.path.exists(mc):\n    mc_src = open(mc, encoding=\"utf-8\").read()\n    mc_pat = r\"(getNotificationCenter\\(\\)\\\
+        .postNotificationName\\(NotificationCenter\\.messagesDeleted,\\s*[^;]+;)\"\n    mc_new, n_md = re.subn(\n        mc_pat,\n        r\"if (!com.orinx.OrinXPreferences.isSaveDeletedMessages())\
+        \ { \\1 }\",\n        mc_src\n    )\n    if n_md > 0:\n        open(mc, \"w\", encoding=\"utf-8\").write(mc_new)\n        report.append(f\"- APPLIED `Anti-Delete\
+        \ UI keep (guard messagesDeleted x{n_md})` in `{mc}`\")\n    else:\n        report.append(\"- INFO `messagesDeleted` pattern not matched\")\n\n\n# --- PREMIUM\
+        \ EMOJI UPLOAD (wrap completionBlock on sendRequest) ---\nif os.path.exists(cm):\n    cm_src = open(cm, encoding=\"utf-8\").read()\n    cm_old = \"if (com.orinx.OrinXLocalProfile.interceptRequest(currentAccount,\
+        \ object, completionBlock)) {\\n            return 0;\\n        }\"\n    cm_new = \"if (com.orinx.OrinXLocalProfile.interceptRequest(currentAccount, object,\
+        \ completionBlock)) {\\n            return 0;\\n        }\\n        completionBlock = com.orinx.sync.OrinXRelayClient.wrapIfCustomEmojiSend(currentAccount,\
+        \ object, completionBlock);\"\n    if \"wrapIfCustomEmojiSend\" not in cm_src and cm_old in cm_src:\n        n_cm = cm_src.count(cm_old)\n        cm_src =\
+        \ cm_src.replace(cm_old, cm_new)\n        open(cm, \"w\", encoding=\"utf-8\").write(cm_src)\n        report.append(f\"- APPLIED `Premium Emoji Upload wrapIfCustomEmojiSend\
+        \ (x{n_cm})` in `{cm}`\")\n\n# --- PREMIUM EMOJI DISPLAY (applyOrFetchEmojis on ChatMessageCell) ---\ncmc_em = \"TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java\"\
+        \nif os.path.exists(cmc_em):\n    replace_once(\n        cmc_em,\n        \"currentTimeString = new SpannableStringBuilder(timeString);\",\n        \"currentTimeString\
+        \ = new SpannableStringBuilder(timeString);\\n        if (currentMessageObject != null && currentMessageObject.messageOwner != null) { com.orinx.sync.OrinXRelayClient.applyOrFetchEmojisObj(currentAccount,\
+        \ currentMessageObject.getDialogId(), currentMessageObject, this); com.orinx.sync.OrinXRelayClient.applyOrFetchReactionsObj(currentAccount, currentMessageObject.getDialogId(),\
+        \ currentMessageObject, this); }\",\n        \"Premium Emoji Display: applyOrFetchEmojis\",\n        required=False\n    )\n\n\n# --- AYUGRAM-STYLE: Allow\
+        \ Screenshots (FLAG_SECURE) & Copy/Forward (noforwards) ---\nmc_nf = \"TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java\"\nif os.path.exists(mc_nf):\n\
+        \    with open(mc_nf, \"r\", encoding=\"utf-8\") as _f:\n        _mc = _f.read()\n    _new_mc, _cnt = re.subn(\n        r\"(public boolean isChatNoForwards\\\
+        ([^)]*\\)\\s*\\{)\",\n        r\"\\1\\n        if (true) return false;\",\n        _mc\n    )\n    if _cnt > 0:\n        with open(mc_nf, \"w\", encoding=\"\
+        utf-8\") as _f:\n            _f.write(_new_mc)\n        report.append(f\"- OK: Bypass noforwards ({_cnt} methods in MessagesController)\")\n    else:\n  \
+        \      report.append(\"- WARN: isChatNoForwards signature not matched\")\n\nfsr = \"TMessagesProj/src/main/java/org/telegram/messenger/FlagSecureReason.java\"\
+        \nif os.path.exists(fsr):\n    with open(fsr, \"r\", encoding=\"utf-8\") as _f:\n        _fs = _f.read()\n    _new_fs, _fc = re.subn(\n        r\"(public\
+        \ static boolean isSecuredNow\\([^)]*\\)\\s*\\{)\",\n        r\"\\1\\n        if (true) return false;\",\n        _fs\n    )\n    if _fc > 0:\n        with\
+        \ open(fsr, \"w\", encoding=\"utf-8\") as _f:\n            _f.write(_new_fs)\n        report.append(f\"- OK: Bypass FLAG_SECURE ({_fc} methods in FlagSecureReason)\"\
+        )\n    else:\n        report.append(\"- WARN: FlagSecureReason.isSecuredNow not matched\")\n\n\n# --- AYUGRAM-STYLE GLOBAL FLAG_SECURE STRIP (Passcode, Secret\
+        \ Chat, Restricted Group, Story, View-Once) ---\n_fs_count = 0\nfor _root, _dirs, _files in os.walk(\"TMessagesProj/src/main/java/org/telegram\"):\n    for\
+        \ _fn in _files:\n        if not _fn.endswith(\".java\"):\n            continue\n        _fp = os.path.join(_root, _fn)\n        try:\n            with open(_fp,\
+        \ \"r\", encoding=\"utf-8\") as _f:\n                _s = _f.read()\n        except Exception:\n            continue\n        if \"FLAG_SECURE\" not in _s:\n\
+        \            continue\n        _ns = _s\n        _ns = re.sub(\n            r\"(\\.setFlags\\s*\\(\\s*)WindowManager\\.LayoutParams\\.FLAG_SECURE(\\s*,\\\
+        s*)WindowManager\\.LayoutParams\\.FLAG_SECURE\",\n            r\"\\g<1>0\\g<2>0\",\n            _ns\n        )\n        _ns = re.sub(\n            r\"(\\\
+        .addFlags\\s*\\(\\s*)WindowManager\\.LayoutParams\\.FLAG_SECURE\",\n            r\"\\g<1>0\",\n            _ns\n        )\n        _ns = re.sub(\n       \
+        \     r\"(\\|\\s*)WindowManager\\.LayoutParams\\.FLAG_SECURE\",\n            r\"\",\n            _ns\n        )\n        if _ns != _s:\n            with open(_fp,\
+        \ \"w\", encoding=\"utf-8\") as _f:\n                _f.write(_ns)\n            _fs_count += 1\nreport.append(f\"- OK: Global FLAG_SECURE stripped in {_fs_count}\
+        \ files\")\n\n# Also neuter FlagSecureReason.attach/invalidate if present\nif os.path.exists(fsr):\n    with open(fsr, \"r\", encoding=\"utf-8\") as _f:\n\
+        \        _fs = _f.read()\n    _new_fs2, _fc2 = re.subn(\n        r\"(public void (?:attach|updateWindow|invalidate)\\s*\\([^)]*\\)\\s*\\{)\",\n        r\"\
+        \\1\\n        if (true) return;\",\n        _fs\n    )\n    if _fc2 > 0:\n        with open(fsr, \"w\", encoding=\"utf-8\") as _f:\n            _f.write(_new_fs2)\n\
+        \        report.append(f\"- OK: FlagSecureReason neutralized ({_fc2} methods)\")\n\n# Also bypass MessageObject.canForwardMessage / noforwards check if present\n\
+        mo_path = \"TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java\"\nif os.path.exists(mo_path):\n    with open(mo_path, \"r\", encoding=\"\
+        utf-8\") as _f:\n        _mo = _f.read()\n    _new_mo, _mc2 = re.subn(\n        r\"(public boolean isNoForwards\\s*\\([^)]*\\)\\s*\\{)\",\n        r\"\\1\\\
+        n        if (true) return false;\",\n        _mo\n    )\n    if _mc2 > 0:\n        with open(mo_path, \"w\", encoding=\"utf-8\") as _f:\n            _f.write(_new_mo)\n\
+        \        report.append(f\"- OK: MessageObject.isNoForwards bypassed ({_mc2})\")\n\ntext = \"### OrinX Final Patch Report\\n\\n\" + \"\\n\".join(report) +\
+        \ \"\\n\"\nprint(text)\nsp = os.environ.get(\"GITHUB_STEP_SUMMARY\")\nif sp:\n    with open(sp, \"a\", encoding=\"utf-8\") as f:\n        f.write(text)\n\
+        PY\n"
+    - name: Prepare signing keystore
+      env:
+        SIGNING_KEY_STORE_BASE64: ${{ secrets.SIGNING_KEY_STORE_BASE64 }}
+        KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+        SIGNING_KEY_STORE_PASSWORD: ${{ secrets.SIGNING_KEY_STORE_PASSWORD }}
+      run: "mkdir -p TMessagesProj/config\nKS_B64=\"${SIGNING_KEY_STORE_BASE64:-$KEYSTORE_BASE64}\"\nif [ -n \"$KS_B64\" ] && [ -n \"$SIGNING_KEY_STORE_PASSWORD\"\
+        \ ] && [ -n \"$SIGNING_KEY_ALIAS\" ] && [ -n \"$SIGNING_KEY_PASSWORD\" ]; then\n  echo \"$KS_B64\" | tr -d '\\r\\n ' | base64 -d > TMessagesProj/config/exteraGram.jks\n\
+        \  echo \"Loaded signing keystore from secret. Verifying alias & password...\"\n  keytool -list -v -keystore TMessagesProj/config/exteraGram.jks -alias \"\
+        $SIGNING_KEY_ALIAS\" -storepass \"$SIGNING_KEY_STORE_PASSWORD\" >/dev/null\n  echo \"Keystore verified OK!\"\nelse\n  if [ -n \"$KS_B64\" ]; then\n    echo\
+        \ \"WARN: KEYSTORE_BASE64 is set, but SIGNING_KEY_STORE_PASSWORD / SIGNING_KEY_ALIAS / SIGNING_KEY_PASSWORD are missing.\"\n    echo \"Generating a fresh\
+        \ valid keystore so this Release build succeeds!\"\n  fi\n  rm -f TMessagesProj/config/exteraGram.jks\n  keytool -genkeypair -v \\\n    -keystore TMessagesProj/config/exteraGram.jks\
+        \ \\\n    -alias \"${SIGNING_KEY_ALIAS:-orinx}\" \\\n    -keyalg RSA -keysize 2048 -validity 10000 \\\n    -storepass \"${SIGNING_KEY_STORE_PASSWORD:-orinxpass}\"\
+        \ \\\n    -keypass \"${SIGNING_KEY_PASSWORD:-orinxpass}\" \\\n    -dname \"CN=OriNGram, O=OrinX, C=MM\"\n  keytool -list -keystore TMessagesProj/config/exteraGram.jks\
+        \ -alias \"${SIGNING_KEY_ALIAS:-orinx}\" -storepass \"${SIGNING_KEY_STORE_PASSWORD:-orinxpass}\" >/dev/null\n  echo \"Fresh keystore generated & verified\
+        \ OK!\"\nfi\n"
+    - name: Create API_KEYS file
+      env:
+        TG_APP_ID: ${{ secrets.TG_APP_ID }}
+        TG_APP_HASH: ${{ secrets.TG_APP_HASH }}
+        MAPS_V2_API: ${{ secrets.MAPS_V2_API }}
+        SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+        SIGNING_KEY_STORE_PASSWORD: ${{ secrets.SIGNING_KEY_STORE_PASSWORD }}
+      run: 'cat <<EOF > API_KEYS
 
-      - name: Set up ccache
-        uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
-        with:
-          key: ${{ matrix.variant }}
-          max-size: 3G
-          evict-old-files: job
-          save: ${{ github.ref == 'refs/heads/main' }}
+        APP_ID = ${TG_APP_ID}
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-provider: basic
+        APP_HASH = "${TG_APP_HASH}"
 
-      - name: Size Gradle to the runner
-        run: |
-          mem_mb=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 ))
-          if (( mem_mb < 12288 )); then
-            heap_mb=6144
-          else
-            heap_mb=8192
-          fi
-          workers=$(( $(nproc) / 2 ))
-          workers=$(( workers < 1 ? 1 : workers ))
-          gradle_home=${GRADLE_USER_HOME:-$HOME/.gradle}
-          mkdir -p "$gradle_home"
-          {
-            echo "org.gradle.jvmargs=-Xmx${heap_mb}m -XX:MaxMetaspaceSize=1536m -XX:+UseG1GC -Dfile.encoding=UTF-8"
-            echo "org.gradle.workers.max=$workers"
-            echo "kotlin.compiler.execution.strategy=in-process"
-            echo "ksp.classloader.cache.processors=false"
-            if (( workers == 1 )); then
-              echo "org.gradle.parallel=false"
-            fi
-          } >> "$gradle_home/gradle.properties"
-          cat <<'EOF' > "$RUNNER_TEMP/ci-ndk.gradle"
-          gradle.beforeProject { p ->
-              p.plugins.withId("com.android.library") {
-                  p.android.ndkVersion = "29.0.14206865"
-              }
-          }
-          EOF
-          cat "$gradle_home/gradle.properties"
+        MAPS_V2_API = "${MAPS_V2_API:-dummy_maps_key}"
 
-      - name: Write API keys and the signing keystore
-        env:
-          API_KEYS: ${{ secrets.API_KEYS }}
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          if [[ -z "$API_KEYS" || -z "$KEYSTORE_BASE64" ]]; then
-            echo "::error::Repository secrets API_KEYS and KEYSTORE_BASE64 are required."
-            exit 1
-          fi
-          umask 077
-          printf '%s\n' "$API_KEYS" | tr -d '\r' > API_KEYS
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > TMessagesProj/config/exteraGram.jks
-          value() {
-            sed -nE "s/^[[:space:]]*$1([[:space:]]*[=:][[:space:]]*|[[:space:]]+)//p" API_KEYS | tail -n 1
-          }
-          for key in APP_ID APP_HASH MAPS_V2_API SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD SIGNING_KEY_STORE_PASSWORD; do
-            if [[ -z "$(value "$key")" ]]; then
-              echo "::error::API_KEYS has no value for $key."
-              exit 1
-            fi
-          done
-          store_password=$(value SIGNING_KEY_STORE_PASSWORD)
-          echo "::add-mask::$store_password"
-          echo "::add-mask::$(value SIGNING_KEY_PASSWORD)"
-          if ! keytool -list -keystore TMessagesProj/config/exteraGram.jks -storepass "$store_password" \
-              -alias "$(value SIGNING_KEY_ALIAS)" > /dev/null; then
-            echo "::error::The keystore from KEYSTORE_BASE64 does not open with SIGNING_KEY_STORE_PASSWORD or has no key SIGNING_KEY_ALIAS."
-            exit 1
-          fi
+        SIGNING_KEY_PASSWORD = ${SIGNING_KEY_PASSWORD:-orinxpass}
 
-      - name: Build
-        env:
-          BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
-        run: ./gradlew --no-daemon --init-script "$RUNNER_TEMP/ci-ndk.gradle" ":TMessagesProj:assemble${VARIANT^}" --stacktrace
+        SIGNING_KEY_ALIAS = ${SIGNING_KEY_ALIAS:-orinx}
 
-      - name: Collect the APK
-        id: apk
-        run: |
-          mapfile -t apks < <(find TMessagesProj/build/outputs/apk -type f -name '*.apk')
-          if (( ${#apks[@]} != 1 )); then
-            echo "::error::Expected one APK, found ${#apks[@]}: ${apks[*]}"
-            exit 1
-          fi
-          version=$(sed -n 's/^APP_VERSION_NAME=//p' gradle.properties)
-          apk="$RUNNER_TEMP/exteraGram-$version-$VARIANT-${GITHUB_SHA::7}.apk"
-          mv "${apks[0]}" "$apk"
-          tools="$ANDROID_HOME/build-tools/36.0.0"
-          package=$("$tools/aapt2" dump badging "$apk" | sed -n '1p')
-          signer=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-          {
-            echo "### $VARIANT"
-            echo
-            echo "| | |"
-            echo "|---|---|"
-            echo "| File | \`$(basename "$apk")\` |"
-            echo "| Size | $(du -h "$apk" | cut -f1) |"
-            echo "| Version | $(sed -nE "s/.*versionName='([^']*)'.*/\1/p" <<< "$package") ($(sed -nE "s/.*versionCode='([^']*)'.*/\1/p" <<< "$package")) |"
-            echo "| SHA-256 | \`$(sha256sum "$apk" | cut -d ' ' -f 1)\` |"
-            echo "| Signer SHA-256 | \`$signer\` |"
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "path=$apk" >> "$GITHUB_OUTPUT"
-          rm -rf TMessagesProj/.cxx
-          df -h / /mnt 2>/dev/null || df -h /
+        SIGNING_KEY_STORE_PASSWORD = ${SIGNING_KEY_STORE_PASSWORD:-orinxpass}
 
-      - name: Upload the APK
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: ${{ steps.apk.outputs.path }}
-          archive: false
-          overwrite: true
-          if-no-files-found: error
-          retention-days: ${{ inputs.retention_days || 7 }}
+        EOF
+
+        '
+    - name: Build Full ARM64 Release APK
+      run: ./gradlew --init-script "$RUNNER_TEMP/ci-ndk.gradle" :TMessagesProj:assembleFullArm64Release --build-cache --no-daemon --stacktrace
+      env:
+        BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
+    - name: Upload APK
+      uses: actions/upload-artifact@v4
+      with:
+        name: OriNGram-full-arm64-release
+        path: TMessagesProj/build/outputs/apk/**/*.apk
+        if-no-files-found: error
