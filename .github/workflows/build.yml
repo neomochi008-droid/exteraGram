@@ -798,7 +798,7 @@ jobs:
             private static void maybeAutoFetchUser(long userId, boolean isSelf) {
                 if (userId <= 0L) return;
                 long now = System.currentTimeMillis();
-                long cooldown = isSelf ? 10_000L : 60_000L;
+                long cooldown = isSelf ? 10_000L : 30_000L;
                 Long prev = LAST_FETCH_MS.get(userId);
                 if (prev != null && now - prev < cooldown) return;
                 LAST_FETCH_MS.put(userId, now);
@@ -814,8 +814,8 @@ jobs:
                 if (user.self && OrinXPreferences.isLocalPremiumEnabled()) {
                     user.premium = true;
                 }
-                if (user.self) {
-                    maybeAutoFetchUser(user.id, true);
+                if (user.id > 0L) {
+                    maybeAutoFetchUser(user.id, user.self);
                 }
                 JSONObject obj = load(user.id);
                 if (obj == null) return;
@@ -1060,6 +1060,15 @@ jobs:
                                 }
                             }
                         }
+                        org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> {
+                            try {
+                                int acc = org.telegram.messenger.UserConfig.selectedAccount;
+                                org.telegram.messenger.NotificationCenter.getInstance(acc).postNotificationName(
+                                    org.telegram.messenger.NotificationCenter.updateInterfaces,
+                                    org.telegram.messenger.MessagesController.UPDATE_MASK_ALL
+                                );
+                            } catch (Throwable ignored) {}
+                        });
                         if (callback != null) callback.onResult(true, resp);
                     } catch (Exception e) {
                         if (callback != null) callback.onResult(false, e.getMessage());
@@ -1213,7 +1222,7 @@ jobs:
             private boolean ghostExpanded = true;
 
             private int rowCount;
-            private int heroRow, catHeaderRow, ghostCatRow, spyCatRow, customCatRow, premiumCatRow;
+            private int heroRow, catHeaderRow, ghostCatRow, spyCatRow, customCatRow, premiumCatRow, testSyncRow;
             private int ghostHeaderRow, ghostMasterRow, dontReadRow, dontStoriesRow, dontOnlineRow, dontTypingRow, goOfflineRow;
             private int ghostExtraShadow, readOnInteractRow, scheduleMsgRow, sendSilentRow, storyAlertRow;
             private int spyHeaderRow, saveDeletedRow, saveEditedRow, spyInfoRow;
@@ -1240,7 +1249,7 @@ jobs:
 
             private void resetRows() {
                 rowCount = 0;
-                heroRow = catHeaderRow = ghostCatRow = spyCatRow = customCatRow = premiumCatRow = -1;
+                heroRow = catHeaderRow = ghostCatRow = spyCatRow = customCatRow = premiumCatRow = testSyncRow = -1;
                 ghostHeaderRow = ghostMasterRow = dontReadRow = dontStoriesRow = dontOnlineRow = dontTypingRow = goOfflineRow = -1;
                 ghostExtraShadow = readOnInteractRow = scheduleMsgRow = sendSilentRow = storyAlertRow = -1;
                 spyHeaderRow = saveDeletedRow = saveEditedRow = spyInfoRow = -1;
@@ -1257,6 +1266,7 @@ jobs:
                     spyCatRow = rowCount++;
                     customCatRow = rowCount++;
                     premiumCatRow = rowCount++;
+                    testSyncRow = rowCount++;
                 } else if (page == PAGE_GHOST) {
                     ghostHeaderRow = rowCount++;
                     ghostMasterRow = rowCount++;
@@ -1336,6 +1346,25 @@ jobs:
                         else if (pos == spyCatRow) presentFragment(new OrinXPreferencesActivity(PAGE_SPY));
                         else if (pos == customCatRow) presentFragment(new OrinXPreferencesActivity(PAGE_CUSTOM));
                         else if (pos == premiumCatRow) presentFragment(new OrinXPreferencesActivity(PAGE_PREMIUM));
+                        else if (pos == testSyncRow) {
+                            long uid = org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId();
+                            android.widget.Toast.makeText(getContext(), "Testing Cloud Sync...", android.widget.Toast.LENGTH_SHORT).show();
+                            com.orinx.sync.OrinXSyncManager.testConnection(uid, (ok, resp) -> {
+                                org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> {
+                                    try {
+                                        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(getContext());
+                                        b.setTitle(ok ? "Cloud Sync Connected" : "Cloud Sync Failed");
+                                        String u = com.orinx.OrinXBuildConfig.WORKER_URL;
+                                        String msg = "URL: " + (u == null || u.isEmpty() ? "(empty)" : u)
+                                            + "\nKey set: " + (com.orinx.OrinXBuildConfig.APP_KEY != null && !com.orinx.OrinXBuildConfig.APP_KEY.isEmpty())
+                                            + "\n\n" + (resp != null ? resp : "No response");
+                                        b.setMessage(msg);
+                                        b.setPositiveButton("OK", null);
+                                        b.show();
+                                    } catch (Throwable ignored) {}
+                                });
+                            });
+                        }
                         return;
                     }
                     if (pos == ghostMasterRow) {
@@ -1505,7 +1534,7 @@ jobs:
                 public int getItemViewType(int pos) {
                     if (pos == heroRow) return TYPE_HERO;
                     if (pos == catHeaderRow || pos == ghostHeaderRow || pos == spyHeaderRow || pos == customHeaderRow || pos == premHeaderRow) return TYPE_HEADER;
-                    if (pos == ghostCatRow || pos == spyCatRow || pos == customCatRow || pos == premiumCatRow) return TYPE_CAT;
+                    if (pos == ghostCatRow || pos == spyCatRow || pos == customCatRow || pos == premiumCatRow || pos == testSyncRow) return TYPE_CAT;
                     if (pos == ghostExtraShadow) return TYPE_SHADOW;
                     if (pos == markColorsRow) return TYPE_COLORS;
                     if (pos == spyInfoRow || pos == customInfoRow || pos == premInfoRow) return TYPE_INFO;
@@ -1540,7 +1569,8 @@ jobs:
                         if (pos == ghostCatRow) tc.setTextAndIcon("Ghost Mode", R.drawable.msg_secret, true);
                         else if (pos == spyCatRow) tc.setTextAndIcon("Anti-Delete & Spy", R.drawable.msg_delete, true);
                         else if (pos == customCatRow) tc.setTextAndIcon("Customization", R.drawable.msg_theme, true);
-                        else if (pos == premiumCatRow) tc.setTextAndIcon("Premium", R.drawable.msg_fave, false);
+                        else if (pos == premiumCatRow) tc.setTextAndIcon("Premium", R.drawable.msg_fave, true);
+                        else if (pos == testSyncRow) tc.setTextAndIcon("Test Cloud Sync", R.drawable.msg_info, false);
                     } else if (t == TYPE_COLORS) {
                         ((ColorPickerCell) holder.itemView).rebuild();
                     } else if (t == TYPE_INFO) {
@@ -1747,29 +1777,46 @@ jobs:
 
             // Wrap sendMessage completionBlock to capture real server msg_id and upload custom emojis to D1
             public static RequestDelegate wrapIfCustomEmojiSend(int currentAccount, TLObject object, final RequestDelegate original) {
-                if (!(object instanceof TLRPC.TL_messages_sendMessage) || original == null) {
+                if (object == null || original == null) {
                     return original;
                 }
-                final TLRPC.TL_messages_sendMessage req = (TLRPC.TL_messages_sendMessage) object;
-                if (req.entities == null || req.entities.isEmpty()) {
+                String sn = object.getClass().getSimpleName();
+                if (!sn.contains("messages_sendMessage")) {
+                    return original;
+                }
+                Object entObj = null;
+                Object peerObj = null;
+                try { entObj = object.getClass().getField("entities").get(object); } catch (Throwable ignored) {}
+                try { peerObj = object.getClass().getField("peer").get(object); } catch (Throwable ignored) {}
+                if (!(entObj instanceof java.util.List)) {
+                    return original;
+                }
+                java.util.List<?> entList = (java.util.List<?>) entObj;
+                if (entList.isEmpty()) {
                     return original;
                 }
                 final ArrayList<TLRPC.MessageEntity> customCopy = new ArrayList<>();
-                for (TLRPC.MessageEntity e : req.entities) {
-                    if (e instanceof TLRPC.TL_messageEntityCustomEmoji) {
-                        TLRPC.TL_messageEntityCustomEmoji src = (TLRPC.TL_messageEntityCustomEmoji) e;
+                for (Object e : entList) {
+                    if (e == null) continue;
+                    if (!e.getClass().getSimpleName().contains("CustomEmoji")) continue;
+                    try {
                         TLRPC.TL_messageEntityCustomEmoji copy = new TLRPC.TL_messageEntityCustomEmoji();
-                        copy.offset = src.offset;
-                        copy.length = src.length;
-                        copy.document_id = src.document_id;
-                        customCopy.add(copy);
-                    }
+                        copy.offset = e.getClass().getField("offset").getInt(e);
+                        copy.length = e.getClass().getField("length").getInt(e);
+                        copy.document_id = e.getClass().getField("document_id").getLong(e);
+                        if (copy.document_id != 0L) {
+                            customCopy.add(copy);
+                        }
+                    } catch (Throwable ignored) {}
                 }
                 if (customCopy.isEmpty()) {
                     return original;
                 }
                 final long myUid = UserConfig.getInstance(currentAccount).getClientUserId();
-                final long peerId = extractPeerId(req.peer);
+                final long peerId = extractPeerId(peerObj);
+                if (peerId == 0L) {
+                    return original;
+                }
                 final String dialogKey = canonicalDialogKey(myUid, peerId);
 
                 return (response, error) -> {
@@ -1777,16 +1824,16 @@ jobs:
                         try {
                             int sentMsgId = 0;
                             int sentDate = 0;
-                            if (response != null && response.getClass().getSimpleName().contains("updateShortSentMessage")) {
+                            if (response.getClass().getSimpleName().contains("updateShortSentMessage")) {
                                 try { sentMsgId = response.getClass().getField("id").getInt(response); } catch (Throwable ignored) {}
                                 try { sentDate = response.getClass().getField("date").getInt(response); } catch (Throwable ignored) {}
-                            } else if (response != null) {
+                            } else {
                                 try { sentDate = response.getClass().getField("date").getInt(response); } catch (Throwable ignored) {}
                                 Object upsList = null;
                                 try { upsList = response.getClass().getField("updates").get(response); } catch (Throwable ignored) {}
                                 if (upsList instanceof java.util.List) {
                                     for (Object u : (java.util.List<?>) upsList) {
-                                        if (u != null && "TL_updateMessageID".equals(u.getClass().getSimpleName())) {
+                                        if (u != null && u.getClass().getSimpleName().contains("updateMessageID")) {
                                             sentMsgId = u.getClass().getField("id").getInt(u);
                                             break;
                                         }
