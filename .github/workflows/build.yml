@@ -672,20 +672,20 @@ jobs:
         \n\n# 1. Init in ApplicationLoader.onCreate (verified exact)\nreplace_once(\n    \"TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java\"\
         ,\n    \"        if (AppProcess.isPluginAnalyzer()) {\\n            return;\\n        }\",\n    \"        if (AppProcess.isPluginAnalyzer()) {\\n        \
         \    return;\\n        }\\n        com.orinx.OrinXPreferences.init(applicationContext);\",\n    \"OrinXPreferences.init\"\n)\n\n# 2. Central ConnectionsManager.sendRequest\
-        \ intercepts (BLOCKS PREMIUM_ACCOUNT_REQUIRED globally!)\nreplace_once(\n    cm,\n    \"public int sendRequest(TLObject object, RequestDelegate completionBlock)\
-        \ {\\n        return sendRequest(object, completionBlock, null, 0);\",\n    \"public int sendRequest(TLObject object, RequestDelegate completionBlock) {\\\
-        n        if (com.orinx.OrinXLocalProfile.interceptRequest(currentAccount, object, completionBlock)) {\\n            return 0;\\n        }\\n        return\
-        \ sendRequest(object, completionBlock, null, 0);\",\n    \"Central Intercept: sendRequest(obj, cb)\"\n)\nreplace_once(\n    cm,\n    \"public int sendRequest(TLObject\
+        \ intercepts (BLOCKS PREMIUM_ACCOUNT_REQUIRED globally!)\nreplace_once(\n    cm,\n    \"public int sendRequest(TLMethod<?> object, RequestDelegate completionBlock)\
+        \ {\\n        return sendRequest(object, completionBlock, null, 0);\",\n    \"public int sendRequest(TLMethod<?> object, RequestDelegate completionBlock)\
+        \ {\\n        if (com.orinx.OrinXLocalProfile.interceptRequest(currentAccount, object, completionBlock)) {\\n            return 0;\\n        }\\n        return\
+        \ sendRequest(object, completionBlock, null, 0);\",\n    \"Central Intercept: sendRequest(obj, cb)\"\n)\nreplace_once(\n    cm,\n    \"public int sendRequest(TLMethod<?>\
         \ object, RequestDelegate completionBlock, int flags) {\\n        return sendRequest(object, completionBlock, null, null, null, flags, DEFAULT_DATACENTER_ID,\
-        \ ConnectionTypeGeneric, true);\",\n    \"public int sendRequest(TLObject object, RequestDelegate completionBlock, int flags) {\\n        if (com.orinx.OrinXLocalProfile.interceptRequest(currentAccount,\
+        \ ConnectionTypeGeneric, true);\",\n    \"public int sendRequest(TLMethod<?> object, RequestDelegate completionBlock, int flags) {\\n        if (com.orinx.OrinXLocalProfile.interceptRequest(currentAccount,\
         \ object, completionBlock)) {\\n            return 0;\\n        }\\n        return sendRequest(object, completionBlock, null, null, null, flags, DEFAULT_DATACENTER_ID,\
-        \ ConnectionTypeGeneric, true);\",\n    \"Central Intercept: sendRequest(obj, cb, flags)\"\n)\nreplace_once(\n    cm,\n    \"public int sendRequest(TLObject\
+        \ ConnectionTypeGeneric, true);\",\n    \"Central Intercept: sendRequest(obj, cb, flags)\"\n)\nreplace_once(\n    cm,\n    \"public int sendRequest(TLMethod<?>\
         \ object, RequestDelegate completionBlock, QuickAckDelegate quickAckBlock, int flags) {\\n        return sendRequest(object, completionBlock, null, quickAckBlock,\
-        \ null, flags, DEFAULT_DATACENTER_ID, ConnectionTypeGeneric, true);\",\n    \"public int sendRequest(TLObject object, RequestDelegate completionBlock, QuickAckDelegate\
-        \ quickAckBlock, int flags) {\\n        if (com.orinx.OrinXLocalProfile.interceptRequest(currentAccount, object, completionBlock)) {\\n            return\
-        \ 0;\\n        }\\n        return sendRequest(object, completionBlock, null, quickAckBlock, null, flags, DEFAULT_DATACENTER_ID, ConnectionTypeGeneric, true);\"\
-        ,\n    \"Central Intercept: sendRequest(obj, cb, quickAck, flags)\"\n)\n\n# 3. UserConfig.isPremium() & getCurrentUser() overlay (verified exact)\nregex_once(\n\
-        \    uc,\n    r\"(public boolean isPremium\\(\\)\\s*\\{)\",\n    r'\\1\\n        if (com.orinx.OrinXPreferences.isLocalPremiumEnabled()) { StackTraceElement[]\
+        \ null, flags, DEFAULT_DATACENTER_ID, ConnectionTypeGeneric, true);\",\n    \"public int sendRequest(TLMethod<?> object, RequestDelegate completionBlock,\
+        \ QuickAckDelegate quickAckBlock, int flags) {\\n        if (com.orinx.OrinXLocalProfile.interceptRequest(currentAccount, object, completionBlock)) {\\n \
+        \           return 0;\\n        }\\n        return sendRequest(object, completionBlock, null, quickAckBlock, null, flags, DEFAULT_DATACENTER_ID, ConnectionTypeGeneric,\
+        \ true);\",\n    \"Central Intercept: sendRequest(obj, cb, quickAck, flags)\"\n)\n\n# 3. UserConfig.isPremium() & getCurrentUser() overlay (verified exact)\n\
+        regex_once(\n    uc,\n    r\"(public boolean isPremium\\(\\)\\s*\\{)\",\n    r'\\1\\n        if (com.orinx.OrinXPreferences.isLocalPremiumEnabled()) { StackTraceElement[]\
         \ _st = Thread.currentThread().getStackTrace(); boolean _isFolder = false; for (int _i = 0; _i < Math.min(_st.length, 8); _i++) { String _cn = _st[_i].getClassName();\
         \ if (_cn.contains(\"DialogsActivity\") || _cn.contains(\"FilterTabsView\") || _cn.contains(\"FiltersSetupActivity\")) { _isFolder = true; break; } } if (!_isFolder)\
         \ return true; }',\n    \"UserConfig.isPremium\"\n)\nreplace_once(\n    uc,\n    \"public TLRPC.User getCurrentUser() {\\n        synchronized (sync) {\\\
@@ -713,8 +713,8 @@ jobs:
         \ setTyping\"\n)\nregex_once(\n    mc,\n    r\"(TL_account\\.updateStatus\\s+req\\s*=\\s*new\\s+TL_account\\.updateStatus\\(\\);\\s*req\\.offline\\s*=\\s*)false;\"\
         ,\n    r\"\\1com.orinx.OrinXPreferences.shouldDontSendOnline();\",\n    \"Ghost Mode: updateStatus offline\",\n    required=False\n)\n\n\n# --- NEW VERIFIED\
         \ HOOKS (Story Ghost Mode, Trash Icon Mark, Settings row) ---\nsc = \"TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java\"\nif os.path.exists(sc):\n\
-        \    replace_once(\n        sc,\n        \"public boolean markStoryAsRead(TL_stories.PeerStories userStories, TL_stories.StoryItem storyItem, boolean profile)\
-        \ {\",\n        \"public boolean markStoryAsRead(TL_stories.PeerStories userStories, TL_stories.StoryItem storyItem, boolean profile) {\\n        if (com.orinx.OrinXPreferences.shouldBlockStoryRead())\
+        \    replace_once(\n        sc,\n        \"public boolean markStoryAsRead(TLGen_PeerStories userStories, TL_stories.StoryItem storyItem, boolean profile)\
+        \ {\",\n        \"public boolean markStoryAsRead(TLGen_PeerStories userStories, TL_stories.StoryItem storyItem, boolean profile) {\\n        if (com.orinx.OrinXPreferences.shouldBlockStoryRead())\
         \ { return false; }\",\n        \"Ghost Mode: StoriesController.markStoryAsRead\",\n        required=False\n    )\n\ncmc = \"TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java\"\
         \nif os.path.exists(cmc):\n    replace_once(\n        cmc,\n        \"currentTimeString = new SpannableStringBuilder(timeString);\",\n        \"currentTimeString\
         \ = new SpannableStringBuilder(timeString);\\n        if (currentMessageObject != null && com.orinx.OrinXPreferences.isMessageDeleted(currentMessageObject.getDialogId(),\
@@ -723,21 +723,21 @@ jobs:
         \ { setAlpha(1.0f); }\",\n        \"Deleted Mark: ChatMessageCell trash icon\",\n        required=False\n    )\n\n\n# --- SETTINGS ACTIVITY (Image 2: OriNGram\
         \ Preferences right under exteraGram Preferences) ---\nsa = \"TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java\"\nif os.path.exists(sa):\n\
         \    replace_once(\n        sa,\n        \"items.add(SettingCell.Factory.of(-1, 0xFFE83030, 0xFFE83030, Theme.isCurrentThemeMonet() ? R.drawable.ic_foreground_solid\
-        \ : R.drawable.ic_foreground, getString(R.string.Preferences)));\",\n        \"items.add(SettingCell.Factory.of(-1, 0xFFE83030, 0xFFE83030, Theme.isCurrentThemeMonet()\
-        \ ? R.drawable.ic_foreground_solid : R.drawable.ic_foreground, getString(R.string.Preferences)));\\n        items.add(SettingCell.Factory.of(-9001, 0xFF7E57C2,\
-        \ 0xFF7E57C2, R.drawable.extera_outline, \\\"OriNGram Preferences\\\"));\",\n        \"SettingsActivity row: OriNGram Preferences under exteraGram Preferences\"\
-        ,\n        required=False\n    )\n    replace_once(\n        sa,\n        \"case -1:\\n                presentSettingFragment(new MainPreferencesActivity());\\\
-        n                break;\",\n        \"case -1:\\n                presentSettingFragment(new MainPreferencesActivity());\\n                break;\\n      \
-        \      case -9001:\\n                presentSettingFragment(new com.orinx.OrinXPreferencesActivity());\\n                break;\",\n        \"SettingsActivity\
-        \ click: open OrinXPreferencesActivity\",\n        required=False\n    )\n\n# --- ANTI-DELETE STORAGE KEEP (keep deleted messages visible instead of deleting\
-        \ from DB) ---\nreplace_once(\n    mc,\n    \"ArrayList<Long> dialogIds = getMessagesStorage().markMessagesAsDeleted(key, arrayList, false, true, 0, 0);\"\
-        ,\n    \"ArrayList<Long> dialogIds;\\n                        if (com.orinx.OrinXPreferences.isSaveDeletedMessages()) {\\n                            for\
-        \ (int _oi = 0; _oi < arrayList.size(); _oi++) {\\n                                com.orinx.OrinXPreferences.markMessageDeleted(key, arrayList.get(_oi),\
-        \ false);\\n                            }\\n                            dialogIds = new ArrayList<>();\\n                        } else {\\n             \
-        \               dialogIds = getMessagesStorage().markMessagesAsDeleted(key, arrayList, false, true, 0, 0);\\n                        }\",\n    \"Anti-Delete:\
-        \ preserve deleted messages (MessagesController:21558)\",\n    required=False\n)\nreplace_once(\n    mc,\n    \"ArrayList<Long> dialogIds = getMessagesStorage().markMessagesAsDeleted(dialogId,\
-        \ ids, false, true, 0, 0);\",\n    \"ArrayList<Long> dialogIds;\\n                        if (com.orinx.OrinXPreferences.isSaveDeletedMessages()) {\\n   \
-        \                         for (int _oi = 0; _oi < ids.size(); _oi++) {\\n                                com.orinx.OrinXPreferences.markMessageDeleted(dialogId,\
+        \ : R.drawable.ic_foreground, getString(R.string.Preferences), getPreferencesInfo()).accent());\",\n        \"items.add(SettingCell.Factory.of(-1, 0xFFE83030,\
+        \ 0xFFE83030, Theme.isCurrentThemeMonet() ? R.drawable.ic_foreground_solid : R.drawable.ic_foreground, getString(R.string.Preferences), getPreferencesInfo()).accent());\\\
+        n        items.add(SettingCell.Factory.of(-9001, 0xFF7E57C2, 0xFF7E57C2, R.drawable.extera_outline, \\\"OriNGram Preferences\\\"));\",\n        \"SettingsActivity\
+        \ row: OriNGram Preferences under exteraGram Preferences\",\n        required=False\n    )\n    replace_once(\n        sa,\n        \"case -1:\\n        \
+        \        presentSettingFragment(new MainPreferencesActivity());\\n                break;\",\n        \"case -1:\\n                presentSettingFragment(new\
+        \ MainPreferencesActivity());\\n                break;\\n            case -9001:\\n                presentSettingFragment(new com.orinx.OrinXPreferencesActivity());\\\
+        n                break;\",\n        \"SettingsActivity click: open OrinXPreferencesActivity\",\n        required=False\n    )\n\n# --- ANTI-DELETE STORAGE\
+        \ KEEP (keep deleted messages visible instead of deleting from DB) ---\nreplace_once(\n    mc,\n    \"ArrayList<Long> dialogIds = getMessagesStorage().markMessagesAsDeleted(key,\
+        \ arrayList, false, true, 0, 0);\",\n    \"ArrayList<Long> dialogIds;\\n                        if (com.orinx.OrinXPreferences.isSaveDeletedMessages()) {\\\
+        n                            for (int _oi = 0; _oi < arrayList.size(); _oi++) {\\n                                com.orinx.OrinXPreferences.markMessageDeleted(key,\
+        \ arrayList.get(_oi), false);\\n                            }\\n                            dialogIds = new ArrayList<>();\\n                        } else\
+        \ {\\n                            dialogIds = getMessagesStorage().markMessagesAsDeleted(key, arrayList, false, true, 0, 0);\\n                        }\"\
+        ,\n    \"Anti-Delete: preserve deleted messages (MessagesController:21558)\",\n    required=False\n)\nreplace_once(\n    mc,\n    \"ArrayList<Long> dialogIds\
+        \ = getMessagesStorage().markMessagesAsDeleted(dialogId, ids, false, true, 0, 0);\",\n    \"ArrayList<Long> dialogIds;\\n                        if (com.orinx.OrinXPreferences.isSaveDeletedMessages())\
+        \ {\\n                            for (int _oi = 0; _oi < ids.size(); _oi++) {\\n                                com.orinx.OrinXPreferences.markMessageDeleted(dialogId,\
         \ ids.get(_oi), false);\\n                            }\\n                            dialogIds = new ArrayList<>();\\n                        } else {\\\
         n                            dialogIds = getMessagesStorage().markMessagesAsDeleted(dialogId, ids, false, true, 0, 0);\\n                        }\",\n  \
         \  \"Anti-Delete: preserve channel deleted messages (MessagesController:17862)\",\n    required=False\n)\n\n# --- TRANSLUCENT DELETED MESSAGES (Image 5) ---\n\
