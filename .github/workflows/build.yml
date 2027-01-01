@@ -799,7 +799,7 @@ jobs:
                     if (obj.has("name_color") && obj.optInt("name_color", -1) >= 0) {
                         Object pc = getField(user, "color");
                         if (pc == null) {
-                            pc = newForField(user, "color", "org.telegram.tlgen.TLGen_PeerColor_peerColor", "org.telegram.tgnet.TLRPC$TL_peerColor");
+                            pc = newForField(user, "color", "org.telegram.tgnet.TLRPC$TL_peerColor", "org.telegram.tlgen.TLGen_PeerColor_peerColor");
                             setField(user, "color", pc);
                         }
                         if (pc != null) {
@@ -816,7 +816,7 @@ jobs:
                     if (obj.has("profile_color") && obj.optInt("profile_color", -1) >= 0) {
                         Object pc = getField(user, "profile_color");
                         if (pc == null) {
-                            pc = newForField(user, "profile_color", "org.telegram.tlgen.TLGen_PeerColor_peerColor", "org.telegram.tgnet.TLRPC$TL_peerColor");
+                            pc = newForField(user, "profile_color", "org.telegram.tgnet.TLRPC$TL_peerColor", "org.telegram.tlgen.TLGen_PeerColor_peerColor");
                             setField(user, "profile_color", pc);
                         }
                         if (pc != null) {
@@ -2756,34 +2756,80 @@ jobs:
             )
 
 
-        # --- R8-PROOF SURGICAL FOLDER GLITCH FIX (never broken by R8/ProGuard obfuscation!) ---
-        for _fp, _all in [
-            ("TMessagesProj/src/main/java/org/telegram/ui/Components/FilterTabsView.java", True),
-            ("TMessagesProj/src/main/java/org/telegram/ui/FiltersSetupActivity.java", True),
-            ("TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java", False),
-            ("TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java", False),
-        ]:
-            if not os.path.exists(_fp):
-                continue
-            _lines = open(_fp, encoding="utf-8").read().splitlines(True)
-            _changed = 0
-            _out = []
-            for _idx, _ln in enumerate(_lines):
-                if "isPremium()" in _ln and "public boolean isPremium()" not in _ln:
-                    _ctx = "".join(_lines[max(0, _idx - 3):min(len(_lines), _idx + 4)]).lower()
-                    if _all or any(_k in _ctx for _k in ["filter", "folder", "tab", "default_filter", "dialogfilter", "archived"]):
-                        _nln, _c = re.subn(
-                            r"(?:\b(?:userConfig|getUserConfig\(\)|UserConfig\.getInstance\([^)]*\)|AccountInstance\.getInstance\([^)]*\)\.getUserConfig\(\)))\.isPremium\(\)",
-                            "false",
-                            _ln
-                        )
-                        if _c > 0:
-                            _ln = _nln
-                            _changed += _c
-                _out.append(_ln)
-            if _changed > 0:
-                open(_fp, "w", encoding="utf-8").write("".join(_out))
-                report.append(f"- OK: Folder Glitch R8-proof ({_changed}x in {os.path.basename(_fp)})")
+        # --- EXACT PROVEN FOLDER GLITCH FIX (verified from inspect.yml on a28ac2f9) ---
+        # 1. MessagesController.lockFiltersInternal(): never lock folders!
+        _mc_fp = "TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java"
+        if os.path.exists(_mc_fp):
+            _mc = open(_mc_fp, encoding="utf-8").read()
+            _mc_new, _mc_c = re.subn(
+                r"if \(!getUserConfig\(\)\.isPremium\(\) && dialogFilters\.size\(\) - 1 > config\.dialogFiltersLimitDefault\.get\(\)\)",
+                "if (false && !getUserConfig().isPremium() && dialogFilters.size() - 1 > config.dialogFiltersLimitDefault.get())",
+                _mc
+            )
+            if _mc_c > 0:
+                open(_mc_fp, "w", encoding="utf-8").write(_mc_new)
+                report.append(f"- OK: Folder unlock MessagesController.lockFiltersInternal ({_mc_c}x)")
+            else:
+                report.append("- WARN: MessagesController.lockFiltersInternal not matched")
+
+        # 2. DialogsActivity: never cancel swipe & bounce back to All on locked tab!
+        _da_fp = "TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java"
+        if os.path.exists(_da_fp):
+            _da = open(_da_fp, encoding="utf-8").read()
+            _da_new, _da_c = re.subn(
+                r"if \(viewPages\[1\]\.isLocked && scrollProgress > 0\.3f\)",
+                "if (false && viewPages[1].isLocked && scrollProgress > 0.3f)",
+                _da
+            )
+            if _da_c > 0:
+                open(_da_fp, "w", encoding="utf-8").write(_da_new)
+                report.append(f"- OK: Folder swipe unlock DialogsActivity ({_da_c}x)")
+            else:
+                report.append("- WARN: DialogsActivity viewPages[1].isLocked not matched")
+
+        # 3. FilterTabsView: never block clicking locked tab!
+        _ftv_fp = "TMessagesProj/src/main/java/org/telegram/ui/Components/FilterTabsView.java"
+        if os.path.exists(_ftv_fp):
+            _ftv = open(_ftv_fp, encoding="utf-8").read()
+            _ftv_new, _ftv_c = re.subn(
+                r"if \(tab\.isLocked\) \{",
+                "if (false && tab.isLocked) {",
+                _ftv
+            )
+            if _ftv_c > 0:
+                open(_ftv_fp, "w", encoding="utf-8").write(_ftv_new)
+                report.append(f"- OK: Folder tab click unlock FilterTabsView ({_ftv_c}x)")
+            else:
+                report.append("- WARN: FilterTabsView tab.isLocked not matched")
+
+        # 4. StoryViewer.java: allow screenshots (verified lines 3077, 3082, 3085)
+        _sv_fp = "TMessagesProj/src/main/java/org/telegram/ui/Stories/StoryViewer.java"
+        if os.path.exists(_sv_fp):
+            _sv = open(_sv_fp, encoding="utf-8").read()
+            _sv_orig = _sv
+            _sv = _sv.replace("allowScreenshots = !isShowing || allowScreenshots;", "allowScreenshots = true;")
+            _sv = _sv.replace("surfaceView.setSecure(!allowScreenshots);", "surfaceView.setSecure(false);")
+            _sv = _sv.replace("liveView.setSecure(!allowScreenshots);", "liveView.setSecure(false);")
+            if _sv != _sv_orig:
+                open(_sv_fp, "w", encoding="utf-8").write(_sv)
+                report.append("- OK: StoryViewer allowScreenshots & setSecure(false)")
+
+        # 5. FlagSecureReason.java: force isSecuredNow -> false & updateWindowSecure always clearFlags
+        _fsr_fp = "TMessagesProj/src/main/java/org/telegram/messenger/FlagSecureReason.java"
+        if os.path.exists(_fsr_fp):
+            _fsr = open(_fsr_fp, encoding="utf-8").read()
+            _fsr_orig = _fsr
+            _fsr = _fsr.replace(
+                "return currentSecureReasons != null && currentSecureReasons.get(window) != null;",
+                "return false;"
+            )
+            _fsr = _fsr.replace(
+                "window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);",
+                "window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);"
+            )
+            if _fsr != _fsr_orig:
+                open(_fsr_fp, "w", encoding="utf-8").write(_fsr)
+                report.append("- OK: FlagSecureReason.isSecuredNow -> false & clearFlags")
 
 
         text = "### OrinX Final Patch Report\n\n" + "\n".join(report) + "\n"
