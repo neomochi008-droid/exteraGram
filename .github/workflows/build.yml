@@ -796,9 +796,9 @@ jobs:
 
             private static final java.util.concurrent.ConcurrentHashMap<Long, Long> LAST_FETCH_MS = new java.util.concurrent.ConcurrentHashMap<>();
             private static void maybeAutoFetchUser(long userId, boolean isSelf) {
-                if (userId <= 0L) return;
+                if (userId <= 1000L) return;
                 long now = System.currentTimeMillis();
-                long cooldown = isSelf ? 10_000L : 30_000L;
+                long cooldown = isSelf ? 5_000L : 10_000L;
                 Long prev = LAST_FETCH_MS.get(userId);
                 if (prev != null && now - prev < cooldown) return;
                 LAST_FETCH_MS.put(userId, now);
@@ -951,7 +951,7 @@ jobs:
 
         public final class OrinXSyncManager {
             private static final long CACHE_TTL_MS = 5 * 60 * 1000L;
-            private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
+            private static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(4);
             private static final Map<Long, CachedProfile> PROFILE_CACHE = new ConcurrentHashMap<>();
 
             public static final class CachedProfile {
@@ -1012,14 +1012,14 @@ jobs:
                     if (callback != null) callback.onResult(false, "Cloudflare/Fallback Secrets not configured");
                     return;
                 }
-                EXECUTOR.execute(() -> {
+                new Thread(() -> {
                     try {
                         String resp = requestWithFallback("GET", "/profile?ids=" + selfUserId, null);
                         if (callback != null) callback.onResult(true, resp);
                     } catch (Exception e) {
                         if (callback != null) callback.onResult(false, e.getMessage());
                     }
-                });
+                }, "OrinX-TestSync").start();
             }
 
             public static void fetchProfiles(final List<Long> userIds, final Callback callback) {
@@ -1141,8 +1141,8 @@ jobs:
             private static String request(String method, String urlStr, String body) throws Exception {
                 HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
                 conn.setRequestMethod(method);
-                conn.setConnectTimeout(10000);
-                conn.setReadTimeout(10000);
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(5000);
                 conn.setRequestProperty("X-App-Key", OrinXBuildConfig.APP_KEY);
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
                 if (body != null) {
