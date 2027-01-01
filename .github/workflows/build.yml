@@ -493,34 +493,36 @@ jobs:
         ${\");\n    }\n\n    private static String trimSlash(String s) {\n        return s.replaceAll(\"/+$\", \"\");\n    }\n\n    public static String canonicalDialogKey(long\
         \ myUserId, long peerId) {\n        if (peerId > 0L && myUserId > 0L) {\n            long a = Math.min(myUserId, peerId);\n            long b = Math.max(myUserId,\
         \ peerId);\n            return \"dm:\" + a + \":\" + b;\n        }\n        return \"ch:\" + peerId;\n    }\n\n    public static long extractPeerId(Object\
-        \ peer) {\n        if (peer == null) return 0L;\n        if (peer.user_id != 0L) return peer.user_id;\n        if (peer.chat_id != 0L) return -peer.chat_id;\n\
-        \        if (peer.channel_id != 0L) return -peer.channel_id;\n        return 0L;\n    }\n\n    private static List<String> getEndpoints() {\n        List<String>\
-        \ list = new ArrayList<>();\n        if (notEmpty(OrinXBuildConfig.WORKER_URL)) list.add(trimSlash(OrinXBuildConfig.WORKER_URL.trim()));\n        if (notEmpty(OrinXBuildConfig.FALLBACK_URL))\
-        \ list.add(trimSlash(OrinXBuildConfig.FALLBACK_URL.trim()));\n        return list;\n    }\n\n    private static String request(String method, String pathAndQuery,\
-        \ String jsonBody) {\n        if (!notEmpty(OrinXBuildConfig.APP_KEY)) return null;\n        for (String base : getEndpoints()) {\n            HttpURLConnection\
-        \ conn = null;\n            try {\n                URL url = new URL(base + pathAndQuery);\n                conn = (HttpURLConnection) url.openConnection();\n\
-        \                conn.setRequestMethod(method);\n                conn.setConnectTimeout(8000);\n                conn.setReadTimeout(8000);\n             \
-        \   conn.setRequestProperty(\"X-App-Key\", OrinXBuildConfig.APP_KEY);\n                conn.setRequestProperty(\"Content-Type\", \"application/json\");\n\
-        \                if (jsonBody != null && !\"GET\".equals(method)) {\n                    conn.setDoOutput(true);\n                    byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);\n\
-        \                    try (OutputStream os = conn.getOutputStream()) {\n                        os.write(bytes);\n                    }\n                }\n\
-        \                int code = conn.getResponseCode();\n                InputStream is = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();\n\
-        \                if (is == null) continue;\n                StringBuilder sb = new StringBuilder();\n                try (BufferedReader br = new BufferedReader(new\
-        \ InputStreamReader(is, StandardCharsets.UTF_8))) {\n                    String line;\n                    while ((line = br.readLine()) != null) sb.append(line);\n\
-        \                }\n                if (code >= 200 && code < 300) return sb.toString();\n            } catch (Exception ignored) {\n            } finally\
-        \ {\n                if (conn != null) conn.disconnect();\n            }\n        }\n        return null;\n    }\n\n    // Wrap sendMessage completionBlock\
-        \ to capture real server msg_id and upload custom emojis to D1\n    public static RequestDelegate wrapIfCustomEmojiSend(int currentAccount, TLObject object,\
-        \ final RequestDelegate original) {\n        if (!(object instanceof TLRPC.TL_messages_sendMessage) || original == null) {\n            return original;\n\
-        \        }\n        final TLRPC.TL_messages_sendMessage req = (TLRPC.TL_messages_sendMessage) object;\n        if (req.entities == null || req.entities.isEmpty())\
-        \ {\n            return original;\n        }\n        final ArrayList<TLRPC.MessageEntity> customCopy = new ArrayList<>();\n        for (TLRPC.MessageEntity\
-        \ e : req.entities) {\n            if (e instanceof TLRPC.TL_messageEntityCustomEmoji) {\n                TLRPC.TL_messageEntityCustomEmoji src = (TLRPC.TL_messageEntityCustomEmoji)\
-        \ e;\n                TLRPC.TL_messageEntityCustomEmoji copy = new TLRPC.TL_messageEntityCustomEmoji();\n                copy.offset = src.offset;\n     \
-        \           copy.length = src.length;\n                copy.document_id = src.document_id;\n                customCopy.add(copy);\n            }\n       \
-        \ }\n        if (customCopy.isEmpty()) {\n            return original;\n        }\n        final long myUid = UserConfig.getInstance(currentAccount).getClientUserId();\n\
-        \        final long peerId = extractPeerId(req.peer);\n        final String dialogKey = canonicalDialogKey(myUid, peerId);\n\n        return (response, error)\
-        \ -> {\n            if (error == null && response != null) {\n                try {\n                    int sentMsgId = 0;\n                    int sentDate\
-        \ = 0;\n                    if (response != null && response.getClass().getSimpleName().contains(\"updateShortSentMessage\")) {\n                        try\
-        \ { sentMsgId = response.getClass().getField(\"id\").getInt(response); } catch (Throwable ignored) {}\n                        try { sentDate = response.getClass().getField(\"\
-        date\").getInt(response); } catch (Throwable ignored) {}\n                    } else if (response != null) {\n                        try { sentDate = response.getClass().getField(\"\
+        \ peer) {\n        if (peer == null) return 0L;\n        try { long u = peer.getClass().getField(\"user_id\").getLong(peer); if (u != 0L) return u; } catch\
+        \ (Throwable ignored) {}\n        try { long c = peer.getClass().getField(\"chat_id\").getLong(peer); if (c != 0L) return -c; } catch (Throwable ignored)\
+        \ {}\n        try { long ch = peer.getClass().getField(\"channel_id\").getLong(peer); if (ch != 0L) return -ch; } catch (Throwable ignored) {}\n        return\
+        \ 0L;\n    }\n\n    private static List<String> getEndpoints() {\n        List<String> list = new ArrayList<>();\n        if (notEmpty(OrinXBuildConfig.WORKER_URL))\
+        \ list.add(trimSlash(OrinXBuildConfig.WORKER_URL.trim()));\n        if (notEmpty(OrinXBuildConfig.FALLBACK_URL)) list.add(trimSlash(OrinXBuildConfig.FALLBACK_URL.trim()));\n\
+        \        return list;\n    }\n\n    private static String request(String method, String pathAndQuery, String jsonBody) {\n        if (!notEmpty(OrinXBuildConfig.APP_KEY))\
+        \ return null;\n        for (String base : getEndpoints()) {\n            HttpURLConnection conn = null;\n            try {\n                URL url = new\
+        \ URL(base + pathAndQuery);\n                conn = (HttpURLConnection) url.openConnection();\n                conn.setRequestMethod(method);\n          \
+        \      conn.setConnectTimeout(8000);\n                conn.setReadTimeout(8000);\n                conn.setRequestProperty(\"X-App-Key\", OrinXBuildConfig.APP_KEY);\n\
+        \                conn.setRequestProperty(\"Content-Type\", \"application/json\");\n                if (jsonBody != null && !\"GET\".equals(method)) {\n  \
+        \                  conn.setDoOutput(true);\n                    byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);\n                    try (OutputStream\
+        \ os = conn.getOutputStream()) {\n                        os.write(bytes);\n                    }\n                }\n                int code = conn.getResponseCode();\n\
+        \                InputStream is = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();\n                if (is == null) continue;\n\
+        \                StringBuilder sb = new StringBuilder();\n                try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8)))\
+        \ {\n                    String line;\n                    while ((line = br.readLine()) != null) sb.append(line);\n                }\n                if\
+        \ (code >= 200 && code < 300) return sb.toString();\n            } catch (Exception ignored) {\n            } finally {\n                if (conn != null)\
+        \ conn.disconnect();\n            }\n        }\n        return null;\n    }\n\n    // Wrap sendMessage completionBlock to capture real server msg_id and upload\
+        \ custom emojis to D1\n    public static RequestDelegate wrapIfCustomEmojiSend(int currentAccount, TLObject object, final RequestDelegate original) {\n  \
+        \      if (!(object instanceof TLRPC.TL_messages_sendMessage) || original == null) {\n            return original;\n        }\n        final TLRPC.TL_messages_sendMessage\
+        \ req = (TLRPC.TL_messages_sendMessage) object;\n        if (req.entities == null || req.entities.isEmpty()) {\n            return original;\n        }\n\
+        \        final ArrayList<TLRPC.MessageEntity> customCopy = new ArrayList<>();\n        for (TLRPC.MessageEntity e : req.entities) {\n            if (e instanceof\
+        \ TLRPC.TL_messageEntityCustomEmoji) {\n                TLRPC.TL_messageEntityCustomEmoji src = (TLRPC.TL_messageEntityCustomEmoji) e;\n                TLRPC.TL_messageEntityCustomEmoji\
+        \ copy = new TLRPC.TL_messageEntityCustomEmoji();\n                copy.offset = src.offset;\n                copy.length = src.length;\n                copy.document_id\
+        \ = src.document_id;\n                customCopy.add(copy);\n            }\n        }\n        if (customCopy.isEmpty()) {\n            return original;\n\
+        \        }\n        final long myUid = UserConfig.getInstance(currentAccount).getClientUserId();\n        final long peerId = extractPeerId(req.peer);\n \
+        \       final String dialogKey = canonicalDialogKey(myUid, peerId);\n\n        return (response, error) -> {\n            if (error == null && response !=\
+        \ null) {\n                try {\n                    int sentMsgId = 0;\n                    int sentDate = 0;\n                    if (response != null\
+        \ && response.getClass().getSimpleName().contains(\"updateShortSentMessage\")) {\n                        try { sentMsgId = response.getClass().getField(\"\
+        id\").getInt(response); } catch (Throwable ignored) {}\n                        try { sentDate = response.getClass().getField(\"date\").getInt(response);\
+        \ } catch (Throwable ignored) {}\n                    } else if (response != null) {\n                        try { sentDate = response.getClass().getField(\"\
         date\").getInt(response); } catch (Throwable ignored) {}\n                        Object upsList = null;\n                        try { upsList = response.getClass().getField(\"\
         updates\").get(response); } catch (Throwable ignored) {}\n                        if (upsList instanceof java.util.List) {\n                            for\
         \ (Object u : (java.util.List<?>) upsList) {\n                                if (u != null && \"TL_updateMessageID\".equals(u.getClass().getSimpleName()))\
@@ -605,47 +607,50 @@ jobs:
         \ ? counts.get(docId) : 0) + 1);\n                if (uid == myUid) myChosen.add(docId);\n            }\n            if (counts.isEmpty()) {\n           \
         \     if (msg.reactions != null && msg.reactions.results != null) {\n                    boolean removed = msg.reactions.results.removeIf(rc -> rc != null\
         \ && rc.reaction instanceof TLRPC.TL_reactionCustomEmoji);\n                    if (removed) changed = true;\n                }\n                return changed;\n\
-        \            }\n            if (msg.reactions == null) {\n                try { msg.reactions = (TLRPC.TL_messageReactions) Class.forName(\"org.telegram.tgnet.TLRPC$TL_messageReactions\"\
-        ).getDeclaredConstructor().newInstance(); } catch (Throwable ignored) { return; }\n                msg.flags |= 1048576;\n            }\n            if (msg.reactions.results\
-        \ == null) {\n                msg.reactions.results = new ArrayList<>();\n            }\n            boolean removed = msg.reactions.results.removeIf(rc ->\
-        \ rc != null && rc.reaction instanceof TLRPC.TL_reactionCustomEmoji && !counts.containsKey(((TLRPC.TL_reactionCustomEmoji) rc.reaction).document_id));\n \
-        \           if (removed) changed = true;\n\n            int orderIdx = 0;\n            for (java.util.Map.Entry<Long, Integer> entry : counts.entrySet())\
-        \ {\n                long docId = entry.getKey();\n                int cnt = entry.getValue();\n                boolean chosen = myChosen.contains(docId);\n\
-        \                TLRPC.ReactionCount found = null;\n                for (TLRPC.ReactionCount rc : msg.reactions.results) {\n                    if (rc !=\
-        \ null && rc.reaction instanceof TLRPC.TL_reactionCustomEmoji) {\n                        if (((TLRPC.TL_reactionCustomEmoji) rc.reaction).document_id ==\
-        \ docId) {\n                            found = rc;\n                            break;\n                        }\n                    }\n              \
-        \  }\n                if (found == null) {\n                    TLRPC.TL_reactionCount rc = new TLRPC.TL_reactionCount();\n                    TLRPC.TL_reactionCustomEmoji\
-        \ ce = new TLRPC.TL_reactionCustomEmoji();\n                    ce.document_id = docId;\n                    rc.reaction = ce;\n                    rc.count\
-        \ = cnt;\n                    rc.chosen = chosen;\n                    rc.chosen_order = chosen ? orderIdx++ : -1;\n                    msg.reactions.results.add(rc);\n\
-        \                    changed = true;\n                } else if (found.count != cnt || found.chosen != chosen) {\n                    found.count = cnt;\n\
-        \                    found.chosen = chosen;\n                    changed = true;\n                }\n            }\n        } catch (Exception ignored) {}\n\
-        \        return changed;\n    }\n\n    public static void applyOrFetchReactionsObj(int currentAccount, long dialogId, org.telegram.messenger.MessageObject\
-        \ msgObj, android.view.View view) {\n        if (msgObj == null || msgObj.messageOwner == null) return;\n        final TLRPC.Message msg = msgObj.messageOwner;\n\
-        \        if (msg.id <= 0) return;\n        final long myUid = UserConfig.getInstance(currentAccount).getClientUserId();\n        final String dialogKey =\
-        \ canonicalDialogKey(myUid, dialogId);\n        final long senderId = resolveSenderId(myUid, dialogId, msg);\n        final int syncId = computeSyncMsgId(dialogId,\
-        \ msg.id, senderId, msg.date);\n        LOCAL_TO_SYNC_ID.put(dialogKey + \":\" + msg.id, syncId);\n        final String cacheKey = dialogKey + \":\" + syncId;\n\
-        \n        JSONArray cached = REACTION_CACHE.get(cacheKey);\n        if (cached != null && cached.length() > 0) {\n            if (injectReactions(msg, cached,\
-        \ myUid)) {\n                rebuildMessageObject(msgObj, view);\n            }\n        }\n        long _nowR = System.currentTimeMillis();\n        Long\
-        \ _lastRx = REACTION_LAST_FETCH_MS.get(cacheKey);\n        if (_lastRx != null && _nowR - _lastRx < 15_000L) {\n            return;\n        }\n        REACTION_LAST_FETCH_MS.put(cacheKey,\
-        \ _nowR);\n        final int targetMsgId = syncId;\n        EXEC.execute(() -> {\n            try {\n                String res = request(\"GET\", \"/reactions?dialog_key=\"\
-        \ + java.net.URLEncoder.encode(dialogKey, \"UTF-8\") + \"&ids=\" + targetMsgId, null);\n                if (res == null) return;\n                JSONObject\
-        \ root = new JSONObject(res);\n                JSONObject rxMap = root.optJSONObject(\"reactions\");\n                if (rxMap != null && rxMap.has(String.valueOf(targetMsgId)))\
-        \ {\n                    JSONArray arr = rxMap.optJSONArray(String.valueOf(targetMsgId));\n                    if (arr != null && arr.length() > 0) {\n  \
-        \                      REACTION_CACHE.put(cacheKey, arr);\n                        AndroidUtilities.runOnUIThread(() -> {\n                            if\
-        \ (injectReactions(msg, arr, myUid)) {\n                                rebuildMessageObject(msgObj, view);\n                            }\n             \
-        \           });\n                        return;\n                    }\n                }\n                REACTION_CACHE.put(cacheKey, new JSONArray());\n\
-        \            } catch (Exception ignored) {}\n        });\n    }\n\n    public static void saveBusinessExtra(long userId, String kind, String payloadJson)\
-        \ {\n        if (userId == 0L) return;\n        EXEC.execute(() -> {\n            try {\n                JSONObject body = new JSONObject();\n           \
-        \     body.put(\"user_id\", userId);\n                if (\"away\".equals(kind)) {\n                    body.put(\"away_enabled\", true);\n              \
-        \      body.put(\"away_message\", payloadJson != null ? payloadJson : \"\");\n                } else if (\"greeting\".equals(kind)) {\n                  \
-        \  body.put(\"greeting_enabled\", true);\n                    body.put(\"greeting_message\", payloadJson != null ? payloadJson : \"\");\n                }\
-        \ else if (\"intro\".equals(kind)) {\n                    body.put(\"intro_title\", payloadJson != null ? payloadJson : \"\");\n                }\n      \
-        \          request(\"POST\", \"/business\", body.toString());\n            } catch (Exception ignored) {}\n        });\n    }\n\n    public static void fetchBusinessExtra(long\
-        \ userId) {\n        if (userId == 0L) return;\n        EXEC.execute(() -> {\n            try {\n                String res = request(\"GET\", \"/business?ids=\"\
-        \ + userId, null);\n                if (res == null) return;\n                JSONObject root = new JSONObject(res);\n                JSONObject biz = root.optJSONObject(\"\
-        business\");\n                if (biz != null && biz.has(String.valueOf(userId))) {\n                    BIZ_CACHE.put(userId, biz.getJSONObject(String.valueOf(userId)));\n\
-        \                }\n            } catch (Exception ignored) {}\n        });\n    }\n\n    public static JSONObject getCachedBusiness(long userId) {\n    \
-        \    return BIZ_CACHE.get(userId);\n    }\n}\nEOF\n\n"
+        \            }\n            if (msg.reactions == null) {\n                try {\n                    Object _mr = null;\n                    for (String _cn\
+        \ : new String[] { \"org.telegram.tlgen.TLGen_MessageReactions_messageReactions\", \"org.telegram.tgnet.TLRPC$TL_messageReactions\" }) {\n               \
+        \         try { _mr = Class.forName(_cn).getDeclaredConstructor().newInstance(); break; } catch (Throwable ignored) {}\n                    }\n          \
+        \          if (_mr == null) return false;\n                    msg.getClass().getField(\"reactions\").set(msg, _mr);\n                } catch (Throwable ignored)\
+        \ { return false; }\n                msg.flags |= 1048576;\n            }\n            if (msg.reactions.results == null) {\n                msg.reactions.results\
+        \ = new ArrayList<>();\n            }\n            boolean removed = msg.reactions.results.removeIf(rc -> rc != null && rc.reaction instanceof TLRPC.TL_reactionCustomEmoji\
+        \ && !counts.containsKey(((TLRPC.TL_reactionCustomEmoji) rc.reaction).document_id));\n            if (removed) changed = true;\n\n            int orderIdx\
+        \ = 0;\n            for (java.util.Map.Entry<Long, Integer> entry : counts.entrySet()) {\n                long docId = entry.getKey();\n                int\
+        \ cnt = entry.getValue();\n                boolean chosen = myChosen.contains(docId);\n                TLRPC.ReactionCount found = null;\n               \
+        \ for (TLRPC.ReactionCount rc : msg.reactions.results) {\n                    if (rc != null && rc.reaction instanceof TLRPC.TL_reactionCustomEmoji) {\n \
+        \                       if (((TLRPC.TL_reactionCustomEmoji) rc.reaction).document_id == docId) {\n                            found = rc;\n              \
+        \              break;\n                        }\n                    }\n                }\n                if (found == null) {\n                    TLRPC.TL_reactionCount\
+        \ rc = new TLRPC.TL_reactionCount();\n                    TLRPC.TL_reactionCustomEmoji ce = new TLRPC.TL_reactionCustomEmoji();\n                    ce.document_id\
+        \ = docId;\n                    rc.reaction = ce;\n                    rc.count = cnt;\n                    rc.chosen = chosen;\n                    rc.chosen_order\
+        \ = chosen ? orderIdx++ : -1;\n                    msg.reactions.results.add(rc);\n                    changed = true;\n                } else if (found.count\
+        \ != cnt || found.chosen != chosen) {\n                    found.count = cnt;\n                    found.chosen = chosen;\n                    changed = true;\n\
+        \                }\n            }\n        } catch (Exception ignored) {}\n        return changed;\n    }\n\n    public static void applyOrFetchReactionsObj(int\
+        \ currentAccount, long dialogId, org.telegram.messenger.MessageObject msgObj, android.view.View view) {\n        if (msgObj == null || msgObj.messageOwner\
+        \ == null) return;\n        final TLRPC.Message msg = msgObj.messageOwner;\n        if (msg.id <= 0) return;\n        final long myUid = UserConfig.getInstance(currentAccount).getClientUserId();\n\
+        \        final String dialogKey = canonicalDialogKey(myUid, dialogId);\n        final long senderId = resolveSenderId(myUid, dialogId, msg);\n        final\
+        \ int syncId = computeSyncMsgId(dialogId, msg.id, senderId, msg.date);\n        LOCAL_TO_SYNC_ID.put(dialogKey + \":\" + msg.id, syncId);\n        final String\
+        \ cacheKey = dialogKey + \":\" + syncId;\n\n        JSONArray cached = REACTION_CACHE.get(cacheKey);\n        if (cached != null && cached.length() > 0) {\n\
+        \            if (injectReactions(msg, cached, myUid)) {\n                rebuildMessageObject(msgObj, view);\n            }\n        }\n        long _nowR\
+        \ = System.currentTimeMillis();\n        Long _lastRx = REACTION_LAST_FETCH_MS.get(cacheKey);\n        if (_lastRx != null && _nowR - _lastRx < 15_000L) {\n\
+        \            return;\n        }\n        REACTION_LAST_FETCH_MS.put(cacheKey, _nowR);\n        final int targetMsgId = syncId;\n        EXEC.execute(() ->\
+        \ {\n            try {\n                String res = request(\"GET\", \"/reactions?dialog_key=\" + java.net.URLEncoder.encode(dialogKey, \"UTF-8\") + \"&ids=\"\
+        \ + targetMsgId, null);\n                if (res == null) return;\n                JSONObject root = new JSONObject(res);\n                JSONObject rxMap\
+        \ = root.optJSONObject(\"reactions\");\n                if (rxMap != null && rxMap.has(String.valueOf(targetMsgId))) {\n                    JSONArray arr\
+        \ = rxMap.optJSONArray(String.valueOf(targetMsgId));\n                    if (arr != null && arr.length() > 0) {\n                        REACTION_CACHE.put(cacheKey,\
+        \ arr);\n                        AndroidUtilities.runOnUIThread(() -> {\n                            if (injectReactions(msg, arr, myUid)) {\n           \
+        \                     rebuildMessageObject(msgObj, view);\n                            }\n                        });\n                        return;\n \
+        \                   }\n                }\n                REACTION_CACHE.put(cacheKey, new JSONArray());\n            } catch (Exception ignored) {}\n   \
+        \     });\n    }\n\n    public static void saveBusinessExtra(long userId, String kind, String payloadJson) {\n        if (userId == 0L) return;\n        EXEC.execute(()\
+        \ -> {\n            try {\n                JSONObject body = new JSONObject();\n                body.put(\"user_id\", userId);\n                if (\"away\"\
+        .equals(kind)) {\n                    body.put(\"away_enabled\", true);\n                    body.put(\"away_message\", payloadJson != null ? payloadJson\
+        \ : \"\");\n                } else if (\"greeting\".equals(kind)) {\n                    body.put(\"greeting_enabled\", true);\n                    body.put(\"\
+        greeting_message\", payloadJson != null ? payloadJson : \"\");\n                } else if (\"intro\".equals(kind)) {\n                    body.put(\"intro_title\"\
+        , payloadJson != null ? payloadJson : \"\");\n                }\n                request(\"POST\", \"/business\", body.toString());\n            } catch (Exception\
+        \ ignored) {}\n        });\n    }\n\n    public static void fetchBusinessExtra(long userId) {\n        if (userId == 0L) return;\n        EXEC.execute(()\
+        \ -> {\n            try {\n                String res = request(\"GET\", \"/business?ids=\" + userId, null);\n                if (res == null) return;\n \
+        \               JSONObject root = new JSONObject(res);\n                JSONObject biz = root.optJSONObject(\"business\");\n                if (biz != null\
+        \ && biz.has(String.valueOf(userId))) {\n                    BIZ_CACHE.put(userId, biz.getJSONObject(String.valueOf(userId)));\n                }\n      \
+        \      } catch (Exception ignored) {}\n        });\n    }\n\n    public static JSONObject getCachedBusiness(long userId) {\n        return BIZ_CACHE.get(userId);\n\
+        \    }\n}\nEOF\n\n"
     - name: Rebrand app to OriNGram (name, header, package ID, WebP icon)
       run: "python3 -m pip install --quiet pillow\npython3 - <<'PY'\nimport os, re, glob\nfrom PIL import Image\n\nreport = []\n\n# 1. gradle.properties APP_PACKAGE\
         \ -> com.orinx.oringram (no quotes!)\npkg_changed = 0\nfor cfg in [\"gradle.properties\", \"TMessagesProj/build.gradle\", \"build.gradle\"]:\n    if not os.path.exists(cfg):\n\
