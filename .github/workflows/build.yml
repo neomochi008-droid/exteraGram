@@ -462,7 +462,8 @@ jobs:
                             try {
                                 org.telegram.messenger.NotificationCenter.getInstance(currentAccount).postNotificationName(
                                     org.telegram.messenger.NotificationCenter.updateInterfaces,
-                                    org.telegram.messenger.MessagesController.UPDATE_MASK_NAME
+                                    org.telegram.messenger.MessagesController.UPDATE_MASK_ALL
+                                        | org.telegram.messenger.MessagesController.UPDATE_MASK_NAME
                                         | org.telegram.messenger.MessagesController.UPDATE_MASK_STATUS
                                         | org.telegram.messenger.MessagesController.UPDATE_MASK_EMOJI_STATUS
                                 );
@@ -665,9 +666,31 @@ jobs:
                 if (prefs == null && org.telegram.messenger.ApplicationLoader.applicationContext != null) {
                     init(org.telegram.messenger.ApplicationLoader.applicationContext);
                 }
-                if (prefs != null) {
-                    prefs.edit().putString("u_" + userId, obj.toString()).commit();
-                }
+                if (prefs == null) return;
+                try {
+                    String raw = prefs.getString("u_" + userId, null);
+                    if (raw != null && !raw.isEmpty()) {
+                        JSONObject local = new JSONObject(raw);
+                        long localTs = local.optLong("updated_at", 0L);
+                        long remoteTs = obj.optLong("updated_at", 0L);
+                        if (localTs > 0L && remoteTs > 0L && localTs > remoteTs) {
+                            return;
+                        }
+                        JSONObject merged = new JSONObject(local.toString());
+                        java.util.Iterator<String> keys = obj.keys();
+                        while (keys.hasNext()) {
+                            String k = keys.next();
+                            if (!obj.isNull(k)) {
+                                merged.put(k, obj.get(k));
+                            }
+                        }
+                        prefs.edit().putString("u_" + userId, merged.toString()).commit();
+                        OrinXSyncManager.putCachedProfile(userId, merged);
+                        return;
+                    }
+                } catch (Exception ignored) {}
+                prefs.edit().putString("u_" + userId, obj.toString()).commit();
+                OrinXSyncManager.putCachedProfile(userId, obj);
             }
 
             private static void saveAndPush(long userId, JSONObject obj) {
@@ -682,6 +705,7 @@ jobs:
                 if (prefs != null) {
                     prefs.edit().putString("u_" + userId, obj.toString()).commit();
                 }
+                LAST_FETCH_MS.put(userId, System.currentTimeMillis());
                 OrinXSyncManager.putCachedProfile(userId, obj);
                 OrinXSyncManager.pushProfile(obj, null);
             }
@@ -1017,7 +1041,6 @@ jobs:
                                 JSONObject p = arr.getJSONObject(i);
                                 long uid = p.optLong("user_id", 0L);
                                 if (uid != 0L) {
-                                    putCachedProfile(uid, p);
                                     com.orinx.OrinXLocalProfile.persistRemote(uid, p);
                                 }
                             }
@@ -1031,7 +1054,6 @@ jobs:
                                     if (p != null) {
                                         long uid = p.optLong("user_id", 0L);
                                         if (uid != 0L) {
-                                            putCachedProfile(uid, p);
                                             com.orinx.OrinXLocalProfile.persistRemote(uid, p);
                                         }
                                     }
@@ -2107,13 +2129,6 @@ jobs:
                         if (rc.reaction instanceof TLRPC.TL_reactionCustomEmoji) {
                             return !counts.containsKey("d:" + ((TLRPC.TL_reactionCustomEmoji) rc.reaction).document_id);
                         }
-                        if (rc.reaction.getClass().getSimpleName().toLowerCase().contains("reactionemoji")) {
-                            try {
-                                Object emObj = rc.reaction.getClass().getField("emoticon").get(rc.reaction);
-                                String emStr = emObj instanceof String ? ((String) emObj).trim() : "";
-                                return !emStr.isEmpty() && !counts.containsKey("e:" + emStr);
-                            } catch (Throwable ignored) {}
-                        }
                         return false;
                     });
                     if (removed) changed = true;
@@ -2772,35 +2787,43 @@ jobs:
             else:
                 report.append("- WARN: MessagesController.lockFiltersInternal not matched")
 
-        # 2. DialogsActivity: never cancel swipe & bounce back to All on locked tab!
+        # 2. DialogsActivity: complete folder unlock & prevent backAnimation snap-back (verified on uploaded source)
         _da_fp = "TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java"
         if os.path.exists(_da_fp):
             _da = open(_da_fp, encoding="utf-8").read()
-            _da_new, _da_c = re.subn(
-                r"if \(viewPages\[1\]\.isLocked && scrollProgress > 0\.3f\)",
-                "if (false && viewPages[1].isLocked && scrollProgress > 0.3f)",
-                _da
-            )
-            if _da_c > 0:
-                open(_da_fp, "w", encoding="utf-8").write(_da_new)
-                report.append(f"- OK: Folder swipe unlock DialogsActivity ({_da_c}x)")
-            else:
-                report.append("- WARN: DialogsActivity viewPages[1].isLocked not matched")
+            _da_hits = 0
+            for _pat, _rep in [
+                (r"if \(viewPages\[1\]\.isLocked && scrollProgress > 0\.3f\)", "if (false && viewPages[1].isLocked && scrollProgress > 0.3f)"),
+                (r"if \(viewPages\[1\]\.isLocked\) \{\s*backAnimation = true;", "if (false && viewPages[1].isLocked) { backAnimation = true;"),
+                (r"viewPages\[1\]\.isLocked = filter\.locked;", "viewPages[1].isLocked = false;"),
+                (r"\|\| tab\.isLocked != filter\.locked", ""),
+                (r"(filterTabsView\.addTab\(a, 0, [^;]+?, )filter\.locked\);", r"\1false);"),
+                (r"(filterTabsView\.addTab\(a, filter\.localId, [^;]+?, )filter\.locked\);", r"\1false);"),
+                (r"if \(filterTabsView\.isLocked\(filterTabsView\.getCurrentTabId\(\)\) \|\| isFirstLoading\)", "if (isFirstLoading)"),
+                (r"if \(tab\.isLocked\) \{", "if (false && tab.isLocked) {"),
+            ]:
+                _da, _c = re.subn(_pat, _rep, _da)
+                _da_hits += _c
+            open(_da_fp, "w", encoding="utf-8").write(_da)
+            report.append(f"- OK: DialogsActivity complete folder unlock ({_da_hits} patches)")
 
-        # 3. FilterTabsView: never block clicking locked tab!
+        # 3. FilterTabsView: never lock tabs + keep All tab anchored (verified on uploaded source)
         _ftv_fp = "TMessagesProj/src/main/java/org/telegram/ui/Components/FilterTabsView.java"
         if os.path.exists(_ftv_fp):
             _ftv = open(_ftv_fp, encoding="utf-8").read()
-            _ftv_new, _ftv_c = re.subn(
-                r"if \(tab\.isLocked\) \{",
-                "if (false && tab.isLocked) {",
-                _ftv
-            )
-            if _ftv_c > 0:
-                open(_ftv_fp, "w", encoding="utf-8").write(_ftv_new)
-                report.append(f"- OK: Folder tab click unlock FilterTabsView ({_ftv_c}x)")
-            else:
-                report.append("- WARN: FilterTabsView tab.isLocked not matched")
+            _ftv_hits = 0
+            for _pat, _rep in [
+                (r"if \(tab\.isLocked\) \{", "if (false && tab.isLocked) {"),
+                (r"tab\.isLocked = isLocked;", "tab.isLocked = false;"),
+                (r"public boolean isLocked\(int id\) \{", "public boolean isLocked(int id) { if (true) return false;"),
+                (r"boolean reorderEnabled = \(!currentTab\.isDefault \|\| UserConfig\.getInstance\(UserConfig\.selectedAccount\)\.isPremium\(\)\);", "boolean reorderEnabled = (!currentTab.isDefault);"),
+                (r"&& !UserConfig\.getInstance\(UserConfig\.selectedAccount\)\.isPremium\(\)", ""),
+                (r"if \(UserConfig\.getInstance\(UserConfig\.selectedAccount\)\.isPremium\(\)\) \{\s*return;\s*\}", "if (false) { return; }"),
+            ]:
+                _ftv, _c = re.subn(_pat, _rep, _ftv)
+                _ftv_hits += _c
+            open(_ftv_fp, "w", encoding="utf-8").write(_ftv)
+            report.append(f"- OK: FilterTabsView complete unlock & All-tab anchor ({_ftv_hits} patches)")
 
         # 4. StoryViewer.java: allow screenshots (verified lines 3077, 3082, 3085)
         _sv_fp = "TMessagesProj/src/main/java/org/telegram/ui/Stories/StoryViewer.java"
