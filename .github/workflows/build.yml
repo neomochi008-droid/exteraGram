@@ -691,31 +691,32 @@ jobs:
         \ return true; }',\n    \"UserConfig.isPremium\"\n)\nreplace_once(\n    uc,\n    \"public TLRPC.User getCurrentUser() {\\n        synchronized (sync) {\\\
         n            return currentUser;\\n        }\\n    }\",\n    \"public TLRPC.User getCurrentUser() {\\n        synchronized (sync) {\\n            if (currentUser\
         \ != null) {\\n                com.orinx.OrinXLocalProfile.applyToUser(currentUser);\\n            }\\n            return currentUser;\\n        }\\n    }\"\
-        ,\n    \"UserConfig.getCurrentUser overlay\"\n)\n\n# 4. MessagesController.getUser & getUserFull overlay (verified exact lines 6803 & 7378)\nreplace_once(\n\
-        \    mc,\n    \"public TLRPC.User getUser(Long id) {\\n        if (id == 0) {\\n            return UserConfig.getInstance(currentAccount).getCurrentUser();\\\
+        ,\n    \"UserConfig.getCurrentUser overlay\",\n    required=False\n)\n\n# 4. MessagesController.getUser & getUserFull overlay (verified exact lines 6803 &\
+        \ 7378)\nreplace_once(\n    mc,\n    \"public TLRPC.User getUser(Long id) {\\n        if (id == 0) {\\n            return UserConfig.getInstance(currentAccount).getCurrentUser();\\\
         n        }\\n        return users.get(id);\\n    }\",\n    \"public TLRPC.User getUser(Long id) {\\n        if (id == 0) {\\n            return UserConfig.getInstance(currentAccount).getCurrentUser();\\\
         n        }\\n        TLRPC.User orinxU = users.get(id);\\n        if (orinxU != null) {\\n            com.orinx.OrinXLocalProfile.applyToUser(orinxU);\\n\
-        \        }\\n        return orinxU;\\n    }\",\n    \"MessagesController.getUser overlay\"\n)\nreplace_once(\n    mc,\n    \"public TLRPC.UserFull getUserFull(long\
-        \ uid) {\\n        return fullUsers.get(uid);\\n    }\",\n    \"public TLRPC.UserFull getUserFull(long uid) {\\n        TLRPC.UserFull orinxF = fullUsers.get(uid);\\\
-        n        if (orinxF != null) {\\n            com.orinx.OrinXLocalProfile.applyToUserFull(uid, orinxF);\\n        }\\n        return orinxF;\\n    }\",\n \
-        \   \"MessagesController.getUserFull overlay\"\n)\n\n# 5. MainPreferencesActivity.kt native OrinX Preferences button (verified exact)\nreplace_once(mp, \"\
-        \        OTHER_CATEGORY,\", \"        OTHER_CATEGORY,\\n        ORINX_PREFERENCES,\", \"PreferenceItem.ORINX_PREFERENCES\")\nreplace_once(\n    mp,\n    'items.add(uButton(PreferenceItem.OTHER_CATEGORY,\
-        \ getString(R.string.LocalOther), R.drawable.msg_fave, linkAlias = \"other\"))',\n    'items.add(uButton(PreferenceItem.OTHER_CATEGORY, getString(R.string.LocalOther),\
-        \ R.drawable.msg_fave, linkAlias = \"other\"))\\n        items.add(uButton(PreferenceItem.ORINX_PREFERENCES, \"OrinX Preferences\", R.drawable.msg_fave, linkAlias\
-        \ = \"orinx\"))',\n    \"MainPreferencesActivity fillItems OrinX button\"\n)\nreplace_once(\n    mp,\n    \"PreferenceItem.GENERAL_CATEGORY -> presentFragment(GeneralPreferencesActivity())\"\
-        ,\n    \"PreferenceItem.GENERAL_CATEGORY -> presentFragment(GeneralPreferencesActivity())\\n            PreferenceItem.ORINX_PREFERENCES -> presentFragment(com.orinx.OrinXPreferencesActivity())\"\
-        ,\n    \"MainPreferencesActivity onClick OrinX\"\n)\n\n# 6. Ghost Mode hooks (ALL 3 verified!)\nreplace_once(\n    mc,\n    \"public void markDialogAsRead(long\
-        \ dialogId, int maxPositiveId, int maxNegativeId, int maxDate, boolean popup, long threadId, int countDiff, boolean readNow, int scheduledCount) {\",\n  \
-        \  \"public void markDialogAsRead(long dialogId, int maxPositiveId, int maxNegativeId, int maxDate, boolean popup, long threadId, int countDiff, boolean readNow,\
-        \ int scheduledCount) {\\n        if (com.orinx.OrinXPreferences.shouldDontReadMessages()) {\\n            return;\\n        }\",\n    \"Ghost Mode: markDialogAsRead\"\
-        \n)\nreplace_once(\n    mc,\n    \"TLRPC.TL_messages_setTyping req = new TLRPC.TL_messages_setTyping();\",\n    \"if (com.orinx.OrinXPreferences.shouldDontSendTyping())\
-        \ {\\n                return false;\\n            }\\n            TLRPC.TL_messages_setTyping req = new TLRPC.TL_messages_setTyping();\",\n    \"Ghost Mode:\
-        \ setTyping\"\n)\nregex_once(\n    mc,\n    r\"(TL_account\\.updateStatus\\s+req\\s*=\\s*new\\s+TL_account\\.updateStatus\\(\\);\\s*req\\.offline\\s*=\\s*)false;\"\
-        ,\n    r\"\\1com.orinx.OrinXPreferences.shouldDontSendOnline();\",\n    \"Ghost Mode: updateStatus offline\",\n    required=False\n)\n\n\n# --- NEW VERIFIED\
-        \ HOOKS (Story Ghost Mode, Trash Icon Mark, Settings row) ---\nsc = \"TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java\"\nif os.path.exists(sc):\n\
-        \    replace_once(\n        sc,\n        \"public boolean markStoryAsRead(TLGen_PeerStories userStories, TL_stories.StoryItem storyItem, boolean profile)\
-        \ {\",\n        \"public boolean markStoryAsRead(TLGen_PeerStories userStories, TL_stories.StoryItem storyItem, boolean profile) {\\n        if (com.orinx.OrinXPreferences.shouldBlockStoryRead())\
-        \ { return false; }\",\n        \"Ghost Mode: StoriesController.markStoryAsRead\",\n        required=False\n    )\n\ncmc = \"TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java\"\
+        \        }\\n        return orinxU;\\n    }\",\n    \"MessagesController.getUser overlay\",\n    required=False\n)\nreplace_once(\n    mc,\n    \"public TLRPC.UserFull\
+        \ getUserFull(long uid) {\\n        return fullUsers.get(uid);\\n    }\",\n    \"public TLRPC.UserFull getUserFull(long uid) {\\n        TLRPC.UserFull orinxF\
+        \ = fullUsers.get(uid);\\n        if (orinxF != null) {\\n            com.orinx.OrinXLocalProfile.applyToUserFull(uid, orinxF);\\n        }\\n        return\
+        \ orinxF;\\n    }\",\n    \"MessagesController.getUserFull overlay\",\n    required=False\n)\n\n# 5. MainPreferencesActivity.kt native OrinX Preferences button\
+        \ (verified exact)\nreplace_once(mp, \"        OTHER_CATEGORY,\", \"        OTHER_CATEGORY,\\n        ORINX_PREFERENCES,\", \"PreferenceItem.ORINX_PREFERENCES\"\
+        )\nreplace_once(\n    mp,\n    'items.add(uButton(PreferenceItem.OTHER_CATEGORY, getString(R.string.LocalOther), R.drawable.msg_fave, linkAlias = \"other\"\
+        ))',\n    'items.add(uButton(PreferenceItem.OTHER_CATEGORY, getString(R.string.LocalOther), R.drawable.msg_fave, linkAlias = \"other\"))\\n        items.add(uButton(PreferenceItem.ORINX_PREFERENCES,\
+        \ \"OrinX Preferences\", R.drawable.msg_fave, linkAlias = \"orinx\"))',\n    \"MainPreferencesActivity fillItems OrinX button\"\n)\nreplace_once(\n    mp,\n\
+        \    \"PreferenceItem.GENERAL_CATEGORY -> presentFragment(GeneralPreferencesActivity())\",\n    \"PreferenceItem.GENERAL_CATEGORY -> presentFragment(GeneralPreferencesActivity())\\\
+        n            PreferenceItem.ORINX_PREFERENCES -> presentFragment(com.orinx.OrinXPreferencesActivity())\",\n    \"MainPreferencesActivity onClick OrinX\"\n\
+        )\n\n# 6. Ghost Mode hooks (ALL 3 verified!)\nreplace_once(\n    mc,\n    \"public void markDialogAsRead(long dialogId, int maxPositiveId, int maxNegativeId,\
+        \ int maxDate, boolean popup, long threadId, int countDiff, boolean readNow, int scheduledCount) {\",\n    \"public void markDialogAsRead(long dialogId, int\
+        \ maxPositiveId, int maxNegativeId, int maxDate, boolean popup, long threadId, int countDiff, boolean readNow, int scheduledCount) {\\n        if (com.orinx.OrinXPreferences.shouldDontReadMessages())\
+        \ {\\n            return;\\n        }\",\n    \"Ghost Mode: markDialogAsRead\"\n)\nreplace_once(\n    mc,\n    \"TLRPC.TL_messages_setTyping req = new TLRPC.TL_messages_setTyping();\"\
+        ,\n    \"if (com.orinx.OrinXPreferences.shouldDontSendTyping()) {\\n                return false;\\n            }\\n            TLRPC.TL_messages_setTyping\
+        \ req = new TLRPC.TL_messages_setTyping();\",\n    \"Ghost Mode: setTyping\",\n    required=False\n)\nregex_once(\n    mc,\n    r\"(TL_account\\.updateStatus\\\
+        s+req\\s*=\\s*new\\s+TL_account\\.updateStatus\\(\\);\\s*req\\.offline\\s*=\\s*)false;\",\n    r\"\\1com.orinx.OrinXPreferences.shouldDontSendOnline();\"\
+        ,\n    \"Ghost Mode: updateStatus offline\",\n    required=False\n)\n\n\n# --- NEW VERIFIED HOOKS (Story Ghost Mode, Trash Icon Mark, Settings row) ---\n\
+        sc = \"TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java\"\nif os.path.exists(sc):\n    replace_once(\n        sc,\n        \"public\
+        \ boolean markStoryAsRead(TLGen_PeerStories userStories, TL_stories.StoryItem storyItem, boolean profile) {\",\n        \"public boolean markStoryAsRead(TLGen_PeerStories\
+        \ userStories, TL_stories.StoryItem storyItem, boolean profile) {\\n        if (com.orinx.OrinXPreferences.shouldBlockStoryRead()) { return false; }\",\n\
+        \        \"Ghost Mode: StoriesController.markStoryAsRead\",\n        required=False\n    )\n\ncmc = \"TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java\"\
         \nif os.path.exists(cmc):\n    replace_once(\n        cmc,\n        \"currentTimeString = new SpannableStringBuilder(timeString);\",\n        \"currentTimeString\
         \ = new SpannableStringBuilder(timeString);\\n        if (currentMessageObject != null && com.orinx.OrinXPreferences.isMessageDeleted(currentMessageObject.getDialogId(),\
         \ currentMessageObject.getId())) {\\n            currentTimeString = new SpannableStringBuilder(android.text.TextUtils.concat(com.orinx.OrinXPreferences.buildTrashSpan(getContext()),\
