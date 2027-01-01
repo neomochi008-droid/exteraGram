@@ -127,59 +127,75 @@ jobs:
         \                } catch (Exception ignored) {}\n            }\n        }\n        ed.apply();\n    }\n}\nEOF\n\ncat <<'EOF' > TMessagesProj/src/main/java/com/orinx/OrinXLocalProfile.java\n\
         package com.orinx;\n\nimport android.content.Context;\nimport android.content.SharedPreferences;\nimport com.orinx.sync.OrinXSyncManager;\nimport org.json.JSONArray;\n\
         import org.json.JSONObject;\nimport org.telegram.messenger.UserConfig;\nimport org.telegram.messenger.Utilities;\nimport org.telegram.tgnet.RequestDelegate;\n\
-        import org.telegram.tgnet.TLObject;\nimport org.telegram.tgnet.TLRPC;\nimport org.telegram.tgnet.tl.TL_account;\nimport java.util.ArrayList;\n\npublic final\
-        \ class OrinXLocalProfile {\n    private static final String PREFS = \"orinx_local_profiles\";\n    private static SharedPreferences prefs;\n\n    private\
-        \ OrinXLocalProfile() {}\n\n    public static void init(Context context) {\n        if (context != null && prefs == null) {\n            prefs = context.getApplicationContext().getSharedPreferences(PREFS,\
-        \ Context.MODE_PRIVATE);\n        }\n    }\n\n    public static boolean interceptRequest(int currentAccount, TLObject object, final RequestDelegate completionBlock)\
-        \ {\n        if (!OrinXPreferences.isLocalPremiumEnabled() || object == null) {\n            return false;\n        }\n        long selfId = UserConfig.getInstance(currentAccount).getClientUserId();\n\
-        \        if (selfId == 0L) {\n            return false;\n        }\n        if (object instanceof TL_account.updateColor) {\n            TL_account.updateColor\
-        \ req = (TL_account.updateColor) object;\n            int color = -1;\n            long bgEmoji = 0L;\n            if (req.color instanceof TLRPC.TL_peerColor)\
-        \ {\n                TLRPC.TL_peerColor pc = (TLRPC.TL_peerColor) req.color;\n                color = pc.color;\n                bgEmoji = pc.background_emoji_id;\n\
-        \            }\n            if (req.for_profile) {\n                saveProfileColor(selfId, color, bgEmoji, color >= 0);\n            } else {\n        \
-        \        saveNameColor(selfId, color, bgEmoji, color >= 0);\n            }\n            TLRPC.User me = UserConfig.getInstance(currentAccount).getCurrentUser();\n\
-        \            if (me != null) {\n                applyToUser(me);\n            }\n            notifySuccess(completionBlock);\n            return true;\n \
-        \       }\n        if (object instanceof TL_account.updateBusinessLocation) {\n            TL_account.updateBusinessLocation req = (TL_account.updateBusinessLocation)\
-        \ object;\n            boolean hasGeo = req.geo_point instanceof TLRPC.TL_inputGeoPoint;\n            double lat = hasGeo ? ((TLRPC.TL_inputGeoPoint) req.geo_point).lat\
-        \ : 0.0;\n            double lng = hasGeo ? ((TLRPC.TL_inputGeoPoint) req.geo_point)._long : 0.0;\n            saveBusinessLocation(selfId, req.address, hasGeo,\
-        \ lat, lng);\n            notifySuccess(completionBlock);\n            return true;\n        }\n        if (object instanceof TL_account.updateBusinessWorkHours)\
-        \ {\n            TL_account.updateBusinessWorkHours req = (TL_account.updateBusinessWorkHours) object;\n            if (req.business_work_hours != null) {\n\
-        \                saveBusinessWorkHours(selfId, req.business_work_hours.timezone_id, req.business_work_hours.weekly_open);\n            } else {\n        \
-        \        saveBusinessWorkHours(selfId, null, null);\n            }\n            notifySuccess(completionBlock);\n            return true;\n        }\n   \
-        \     if (object instanceof TL_account.updateEmojiStatus) {\n            TL_account.updateEmojiStatus req = (TL_account.updateEmojiStatus) object;\n     \
-        \       long docId = 0L;\n            int until = 0;\n            if (req.emoji_status instanceof TLRPC.TL_emojiStatus) {\n                TLRPC.TL_emojiStatus\
-        \ es = (TLRPC.TL_emojiStatus) req.emoji_status;\n                docId = es.document_id;\n                until = es.until;\n            }\n            saveEmojiStatus(selfId,\
-        \ docId, until);\n            TLRPC.User me = UserConfig.getInstance(currentAccount).getCurrentUser();\n            if (me != null) {\n                applyToUser(me);\n\
-        \            }\n            notifySuccess(completionBlock);\n            return true;\n        }\n        if (object != null && \"TL_stories_readStories\"\
-        .equals(object.getClass().getSimpleName())) {\n            if (com.orinx.OrinXPreferences.shouldBlockStoryRead()) {\n                notifySuccess(completionBlock);\n\
-        \                return true;\n            }\n        }\n        if (object instanceof TLRPC.TL_messages_sendReaction) {\n            try {\n            \
-        \    TLRPC.TL_messages_sendReaction sr = (TLRPC.TL_messages_sendReaction) object;\n                java.util.ArrayList<Long> customDocIds = new java.util.ArrayList<>();\n\
-        \                boolean hasNormalEmoji = false;\n                if (sr.reaction != null) {\n                    for (TLRPC.Reaction r : sr.reaction) {\n\
-        \                        if (r instanceof TLRPC.TL_reactionCustomEmoji) {\n                            long d = ((TLRPC.TL_reactionCustomEmoji) r).document_id;\n\
-        \                            if (d != 0L && !customDocIds.contains(d) && customDocIds.size() < 3) {\n                                customDocIds.add(d);\n\
-        \                            }\n                        } else if (r != null) {\n                            hasNormalEmoji = true;\n                    \
-        \    }\n                    }\n                }\n                long _uid = org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId();\n\
-        \                long _peerId = sr.peer != null ? (sr.peer.user_id != 0 ? sr.peer.user_id : (sr.peer.chat_id != 0 ? -sr.peer.chat_id : -sr.peer.channel_id))\
-        \ : 0L;\n                String _dkey = com.orinx.sync.OrinXRelayClient.canonicalDialogKey(_uid, _peerId);\n                int _syncMsgId = com.orinx.sync.OrinXRelayClient.getSyncIdForLocal(_dkey,\
-        \ sr.msg_id);\n                com.orinx.sync.OrinXRelayClient.saveCustomReactions(_dkey, _syncMsgId, _uid, customDocIds);\n                if (!customDocIds.isEmpty()\
-        \ && !hasNormalEmoji) {\n                    if (completionBlock != null) {\n                        TLRPC.TL_updates empty = new TLRPC.TL_updates();\n  \
-        \                      org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> completionBlock.run(empty, null));\n                    }\n           \
-        \         return true;\n                }\n                if (!customDocIds.isEmpty() && hasNormalEmoji && sr.reaction != null) {\n                    //\
-        \ Strip custom emojis so Telegram server accepts the normal reaction(s) instead of rejecting with PREMIUM_ACCOUNT_REQUIRED!\n                    sr.reaction.removeIf(r\
-        \ -> r instanceof TLRPC.TL_reactionCustomEmoji);\n                }\n            } catch (Exception ignored) {}\n        }\n        if (object instanceof\
-        \ TL_account.updateBusinessGreetingMessage) {\n            try {\n                long _uid = org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId();\n\
-        \                com.orinx.sync.OrinXRelayClient.saveBusinessExtra(_uid, \"greeting\", \"enabled\");\n                if (completionBlock != null) {\n   \
-        \                 org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> completionBlock.run(new TLRPC.TL_boolTrue(), null));\n                }\n  \
-        \          } catch (Exception ignored) {}\n            return true;\n        }\n        if (object instanceof TL_account.updateBusinessAwayMessage) {\n  \
-        \          try {\n                long _uid = org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId();\n                com.orinx.sync.OrinXRelayClient.saveBusinessExtra(_uid,\
-        \ \"away\", \"enabled\");\n                if (completionBlock != null) {\n                    org.telegram.messenger.AndroidUtilities.runOnUIThread(() ->\
-        \ completionBlock.run(new TLRPC.TL_boolTrue(), null));\n                }\n            } catch (Exception ignored) {}\n            return true;\n        }\n\
-        \        if (object instanceof TL_account.updateBusinessIntro) {\n            try {\n                long _uid = org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId();\n\
-        \                com.orinx.sync.OrinXRelayClient.saveBusinessExtra(_uid, \"intro\", \"updated\");\n                if (completionBlock != null) {\n      \
-        \              org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> completionBlock.run(new TLRPC.TL_boolTrue(), null));\n                }\n     \
-        \       } catch (Exception ignored) {}\n            return true;\n        }\n        return false;\n    }\n\n    private static void notifySuccess(final RequestDelegate\
-        \ completionBlock) {\n        if (completionBlock == null) {\n            return;\n        }\n        Utilities.stageQueue.postRunnable(() -> {\n        \
-        \    try {\n                completionBlock.run(new TLRPC.TL_boolTrue(), null);\n            } catch (Exception ignored) {}\n        });\n    }\n\n    private\
-        \ static JSONObject load(long userId) {\n        if (userId == 0L) return null;\n        JSONObject cached = OrinXSyncManager.getCachedProfile(userId);\n\
+        import org.telegram.tgnet.TLObject;\nimport org.telegram.tgnet.TLRPC;\nimport org.telegram.tlgen.*;\nimport java.lang.reflect.Field;\nimport java.util.ArrayList;\n\
+        import java.util.List;\n\npublic final class OrinXLocalProfile {\n    private static final String PREFS = \"orinx_local_profiles\";\n    private static SharedPreferences\
+        \ prefs;\n\n    private OrinXLocalProfile() {}\n\n    public static void init(Context context) {\n        if (context != null && prefs == null) {\n      \
+        \      prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);\n        }\n    }\n\n    private static Object getField(Object\
+        \ obj, String name) {\n        if (obj == null) return null;\n        try {\n            Field f = obj.getClass().getField(name);\n            return f.get(obj);\n\
+        \        } catch (Throwable ignored) {\n            return null;\n        }\n    }\n\n    private static void setField(Object obj, String name, Object val)\
+        \ {\n        if (obj == null) return;\n        try {\n            Field f = obj.getClass().getField(name);\n            f.set(obj, val);\n        } catch\
+        \ (Throwable ignored) {}\n    }\n\n    private static int getInt(Object obj, String name, int def) {\n        try {\n            return obj.getClass().getField(name).getInt(obj);\n\
+        \        } catch (Throwable ignored) {\n            return def;\n        }\n    }\n\n    private static long getLong(Object obj, String name, long def) {\n\
+        \        try {\n            return obj.getClass().getField(name).getLong(obj);\n        } catch (Throwable ignored) {\n            return def;\n        }\n\
+        \    }\n\n    private static boolean getBool(Object obj, String name, boolean def) {\n        try {\n            return obj.getClass().getField(name).getBoolean(obj);\n\
+        \        } catch (Throwable ignored) {\n            return def;\n        }\n    }\n\n    private static double getDouble(Object obj, String name, double def)\
+        \ {\n        try {\n            return obj.getClass().getField(name).getDouble(obj);\n        } catch (Throwable ignored) {\n            return def;\n   \
+        \     }\n    }\n\n    private static void orInt(Object obj, String name, int bit) {\n        if (obj == null) return;\n        try {\n            Field f\
+        \ = obj.getClass().getField(name);\n            f.setInt(obj, f.getInt(obj) | bit);\n        } catch (Throwable ignored) {}\n    }\n\n    private static TLObject\
+        \ newByName(String... classNames) {\n        for (String cn : classNames) {\n            try {\n                return (TLObject) Class.forName(cn).getDeclaredConstructor().newInstance();\n\
+        \            } catch (Throwable ignored) {}\n        }\n        return null;\n    }\n\n    private static TLObject newBoolTrue() {\n        return newByName(\"\
+        org.telegram.tlgen.TLGen_Bool_boolTrue\", \"org.telegram.tgnet.TLRPC$TL_boolTrue\");\n    }\n\n    private static TLObject newEmptyUpdates() {\n        return\
+        \ newByName(\"org.telegram.tlgen.TLGen_Updates_updates\", \"org.telegram.tgnet.TLRPC$TL_updates\");\n    }\n\n    public static boolean interceptRequest(int\
+        \ currentAccount, TLObject object, final RequestDelegate completionBlock) {\n        if (!OrinXPreferences.isLocalPremiumEnabled() || object == null) {\n\
+        \            return false;\n        }\n        long selfId = UserConfig.getInstance(currentAccount).getClientUserId();\n        if (selfId == 0L) {\n    \
+        \        return false;\n        }\n        String sn = object.getClass().getSimpleName();\n        if (\"updateColor\".equals(sn) || \"TLMethod_account_updateColor\"\
+        .equals(sn)) {\n            int color = -1;\n            long bgEmoji = 0L;\n            Object pc = getField(object, \"color\");\n            if (pc != null\
+        \ && pc.getClass().getSimpleName().toLowerCase().contains(\"peercolor\")) {\n                color = getInt(pc, \"color\", -1);\n                bgEmoji =\
+        \ getLong(pc, \"background_emoji_id\", 0L);\n            }\n            if (getBool(object, \"for_profile\", false)) {\n                saveProfileColor(selfId,\
+        \ color, bgEmoji, color >= 0);\n            } else {\n                saveNameColor(selfId, color, bgEmoji, color >= 0);\n            }\n            TLGen_User\
+        \ me = UserConfig.getInstance(currentAccount).getCurrentUser();\n            if (me != null) {\n                applyToUser(me);\n            }\n        \
+        \    notifySuccess(completionBlock);\n            return true;\n        }\n        if (\"updateBusinessLocation\".equals(sn) || \"TLMethod_account_updateBusinessLocation\"\
+        .equals(sn)) {\n            Object addrObj = getField(object, \"address\");\n            String address = addrObj instanceof String ? (String) addrObj : null;\n\
+        \            Object gp = getField(object, \"geo_point\");\n            boolean hasGeo = gp != null && gp.getClass().getSimpleName().toLowerCase().contains(\"\
+        inputgeopoint\")\n                    && !gp.getClass().getSimpleName().toLowerCase().contains(\"empty\");\n            double lat = hasGeo ? getDouble(gp,\
+        \ \"lat\", 0.0) : 0.0;\n            double lng = hasGeo ? getDouble(gp, \"_long\", 0.0) : 0.0;\n            saveBusinessLocation(selfId, address, hasGeo,\
+        \ lat, lng);\n            notifySuccess(completionBlock);\n            return true;\n        }\n        if (\"updateBusinessWorkHours\".equals(sn) || \"TLMethod_account_updateBusinessWorkHours\"\
+        .equals(sn)) {\n            Object wh = getField(object, \"business_work_hours\");\n            if (wh != null) {\n                Object tzObj = getField(wh,\
+        \ \"timezone_id\");\n                String tz = tzObj instanceof String ? (String) tzObj : null;\n                Object weekly = getField(wh, \"weekly_open\"\
+        );\n                saveBusinessWorkHoursRaw(selfId, tz, weekly instanceof List ? (List<?>) weekly : null);\n            } else {\n                saveBusinessWorkHoursRaw(selfId,\
+        \ null, null);\n            }\n            notifySuccess(completionBlock);\n            return true;\n        }\n        if (\"updateEmojiStatus\".equals(sn)\
+        \ || \"TLMethod_account_updateEmojiStatus\".equals(sn)) {\n            long docId = 0L;\n            int until = 0;\n            Object es = getField(object,\
+        \ \"emoji_status\");\n            if (es != null && es.getClass().getSimpleName().toLowerCase().contains(\"emojistatus\")\n                    && !es.getClass().getSimpleName().toLowerCase().contains(\"\
+        empty\")) {\n                docId = getLong(es, \"document_id\", 0L);\n                until = getInt(es, \"until\", 0);\n            }\n            saveEmojiStatus(selfId,\
+        \ docId, until);\n            TLGen_User me = UserConfig.getInstance(currentAccount).getCurrentUser();\n            if (me != null) {\n                applyToUser(me);\n\
+        \            }\n            notifySuccess(completionBlock);\n            return true;\n        }\n        if (\"TL_stories_readStories\".equals(sn) || \"\
+        TLMethod_stories_readStories\".equals(sn)) {\n            if (OrinXPreferences.shouldBlockStoryRead()) {\n                notifySuccess(completionBlock);\n\
+        \                return true;\n            }\n        }\n        if (\"TL_messages_sendReaction\".equals(sn) || \"TLMethod_messages_sendReaction\".equals(sn))\
+        \ {\n            try {\n                Object reactObj = getField(object, \"reaction\");\n                ArrayList<Long> customDocIds = new ArrayList<>();\n\
+        \                boolean hasNormalEmoji = false;\n                if (reactObj instanceof List) {\n                    List<?> list = (List<?>) reactObj;\n\
+        \                    for (Object r : list) {\n                        if (r != null && r.getClass().getSimpleName().toLowerCase().contains(\"customemoji\"\
+        )) {\n                            long d = getLong(r, \"document_id\", 0L);\n                            if (d != 0L && !customDocIds.contains(d) && customDocIds.size()\
+        \ < 3) {\n                                customDocIds.add(d);\n                            }\n                        } else if (r != null) {\n         \
+        \                   hasNormalEmoji = true;\n                        }\n                    }\n                }\n                long _uid = UserConfig.getInstance(currentAccount).getClientUserId();\n\
+        \                Object peer = getField(object, \"peer\");\n                long _peerId = 0L;\n                if (peer != null) {\n                    long\
+        \ uId = getLong(peer, \"user_id\", 0L);\n                    long cId = getLong(peer, \"chat_id\", 0L);\n                    long chId = getLong(peer, \"\
+        channel_id\", 0L);\n                    _peerId = uId != 0 ? uId : (cId != 0 ? -cId : -chId);\n                }\n                int msgId = getInt(object,\
+        \ \"msg_id\", 0);\n                String _dkey = com.orinx.sync.OrinXRelayClient.canonicalDialogKey(_uid, _peerId);\n                int _syncMsgId = com.orinx.sync.OrinXRelayClient.getSyncIdForLocal(_dkey,\
+        \ msgId);\n                com.orinx.sync.OrinXRelayClient.saveCustomReactions(_dkey, _syncMsgId, _uid, customDocIds);\n                if (!customDocIds.isEmpty()\
+        \ && !hasNormalEmoji) {\n                    if (completionBlock != null) {\n                        final TLObject empty = newEmptyUpdates();\n         \
+        \               org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> completionBlock.run(empty, null));\n                    }\n                  \
+        \  return true;\n                }\n                if (!customDocIds.isEmpty() && hasNormalEmoji && reactObj instanceof List) {\n                    ((List<?>)\
+        \ reactObj).removeIf(r -> r != null && r.getClass().getSimpleName().toLowerCase().contains(\"customemoji\"));\n                }\n            } catch (Exception\
+        \ ignored) {}\n        }\n        if (\"updateBusinessGreetingMessage\".equals(sn) || \"TLMethod_account_updateBusinessGreetingMessage\".equals(sn)) {\n \
+        \           try {\n                com.orinx.sync.OrinXRelayClient.saveBusinessExtra(selfId, \"greeting\", \"enabled\");\n                notifySuccess(completionBlock);\n\
+        \            } catch (Exception ignored) {}\n            return true;\n        }\n        if (\"updateBusinessAwayMessage\".equals(sn) || \"TLMethod_account_updateBusinessAwayMessage\"\
+        .equals(sn)) {\n            try {\n                com.orinx.sync.OrinXRelayClient.saveBusinessExtra(selfId, \"away\", \"enabled\");\n                notifySuccess(completionBlock);\n\
+        \            } catch (Exception ignored) {}\n            return true;\n        }\n        if (\"updateBusinessIntro\".equals(sn) || \"TLMethod_account_updateBusinessIntro\"\
+        .equals(sn)) {\n            try {\n                com.orinx.sync.OrinXRelayClient.saveBusinessExtra(selfId, \"intro\", \"updated\");\n                notifySuccess(completionBlock);\n\
+        \            } catch (Exception ignored) {}\n            return true;\n        }\n        return false;\n    }\n\n    private static void notifySuccess(final\
+        \ RequestDelegate completionBlock) {\n        if (completionBlock == null) {\n            return;\n        }\n        Utilities.stageQueue.postRunnable(()\
+        \ -> {\n            try {\n                completionBlock.run(newBoolTrue(), null);\n            } catch (Exception ignored) {}\n        });\n    }\n\n \
+        \   private static JSONObject load(long userId) {\n        if (userId == 0L) return null;\n        JSONObject cached = OrinXSyncManager.getCachedProfile(userId);\n\
         \        if (cached != null) {\n            return cached;\n        }\n        if (prefs == null && org.telegram.messenger.ApplicationLoader.applicationContext\
         \ != null) {\n            init(org.telegram.messenger.ApplicationLoader.applicationContext);\n        }\n        if (prefs == null) return null;\n       \
         \ String raw = prefs.getString(\"u_\" + userId, null);\n        if (raw == null || raw.isEmpty()) return null;\n        try {\n            return new JSONObject(raw);\n\
@@ -208,46 +224,58 @@ jobs:
         \                if (hasGeo) {\n                    obj.put(\"business_lat\", lat);\n                    obj.put(\"business_lng\", lng);\n               \
         \ } else {\n                    obj.remove(\"business_lat\");\n                    obj.remove(\"business_lng\");\n                }\n            } else {\n\
         \                obj.remove(\"business_address\");\n                obj.remove(\"business_lat\");\n                obj.remove(\"business_lng\");\n       \
-        \     }\n        } catch (Exception ignored) {}\n        saveAndPush(userId, obj);\n    }\n\n    public static void saveBusinessWorkHours(long userId, String\
-        \ timezoneId, ArrayList<TL_account.TL_businessWeeklyOpen> periods) {\n        JSONObject obj = loadMutable(userId);\n        try {\n            if (timezoneId\
-        \ != null && periods != null && !periods.isEmpty()) {\n                obj.put(\"business_tz\", timezoneId);\n                JSONArray arr = new JSONArray();\n\
-        \                for (TL_account.TL_businessWeeklyOpen p : periods) {\n                    JSONObject po = new JSONObject();\n                    po.put(\"\
-        s\", p.start_minute);\n                    po.put(\"e\", p.end_minute);\n                    arr.put(po);\n                }\n                obj.put(\"business_hours\"\
-        , arr);\n            } else {\n                obj.remove(\"business_tz\");\n                obj.remove(\"business_hours\");\n            }\n        } catch\
-        \ (Exception ignored) {}\n        saveAndPush(userId, obj);\n    }\n\n    private static final java.util.concurrent.ConcurrentHashMap<Long, Long> LAST_FETCH_MS\
-        \ = new java.util.concurrent.ConcurrentHashMap<>();\n    private static void maybeAutoFetchUser(long userId, boolean isSelf) {\n        if (userId <= 0L)\
-        \ return;\n        long now = System.currentTimeMillis();\n        long cooldown = isSelf ? 10_000L : 60_000L;\n        Long prev = LAST_FETCH_MS.get(userId);\n\
-        \        if (prev != null && now - prev < cooldown) return;\n        LAST_FETCH_MS.put(userId, now);\n        try {\n            java.util.ArrayList<Long>\
-        \ ids = new java.util.ArrayList<>();\n            ids.add(userId);\n            com.orinx.sync.OrinXSyncManager.fetchProfiles(ids, null);\n        } catch\
-        \ (Exception ignored) {}\n    }\n\n    public static void applyToUser(TLRPC.User user) {\n        if (user == null) return;\n        if (user.self && OrinXPreferences.isLocalPremiumEnabled())\
-        \ {\n            user.premium = true;\n        }\n        if (user.self) {\n            maybeAutoFetchUser(user.id, true);\n        }\n        JSONObject\
-        \ obj = load(user.id);\n        if (obj == null) return;\n        try {\n            if (obj.has(\"name_color\") && obj.optInt(\"name_color\", -1) >= 0) {\n\
-        \                if (user.color == null) {\n                    user.color = new TLRPC.TL_peerColor();\n                }\n                user.flags2 |=\
-        \ 256;\n                user.color.flags |= 1;\n                user.color.color = obj.optInt(\"name_color\", 0);\n                long bg = obj.optLong(\"\
-        name_bg_emoji\", 0L);\n                if (bg != 0L) {\n                    user.color.flags |= 2;\n                    user.color.background_emoji_id = bg;\n\
-        \                }\n            }\n            if (obj.has(\"profile_color\") && obj.optInt(\"profile_color\", -1) >= 0) {\n                if (user.profile_color\
-        \ == null) {\n                    user.profile_color = new TLRPC.TL_peerColor();\n                }\n                user.flags2 |= 512;\n               \
-        \ user.profile_color.flags |= 1;\n                user.profile_color.color = obj.optInt(\"profile_color\", 0);\n                long bg = obj.optLong(\"profile_bg_emoji\"\
-        , 0L);\n                if (bg != 0L) {\n                    user.profile_color.flags |= 2;\n                    user.profile_color.background_emoji_id =\
-        \ bg;\n                }\n            }\n            if (obj.has(\"emoji_status_id\")) {\n                long docId = obj.optLong(\"emoji_status_id\", 0L);\n\
-        \                int until = obj.optInt(\"emoji_status_until\", 0);\n                if (docId != 0L) {\n                    TLRPC.TL_emojiStatus st = new\
-        \ TLRPC.TL_emojiStatus();\n                    st.document_id = docId;\n                    if (until > 0) {\n                        st.flags |= 1;\n   \
-        \                     st.until = until;\n                    }\n                    user.emoji_status = st;\n                }\n            }\n        } catch\
-        \ (Exception ignored) {}\n    }\n\n    public static void applyToUserFull(long userId, TLRPC.UserFull userFull) {\n        if (userFull == null || userId\
-        \ <= 0L) return;\n        maybeAutoFetchUser(userId, false);\n        JSONObject obj = load(userId);\n        if (obj == null) return;\n        try {\n  \
-        \          if (OrinXPreferences.syncBusinessInfo && obj.has(\"business_address\")) {\n                String addr = obj.optString(\"business_address\", \"\
-        \");\n                if (!addr.isEmpty()) {\n                    TLRPC.TL_businessLocation loc = new TLRPC.TL_businessLocation();\n                    loc.address\
-        \ = addr;\n                    if (obj.has(\"business_lat\") && obj.has(\"business_lng\")) {\n                        TLRPC.TL_geoPoint gp = new TLRPC.TL_geoPoint();\n\
-        \                        gp.lat = obj.optDouble(\"business_lat\", 0.0);\n                        gp._long = obj.optDouble(\"business_lng\", 0.0);\n      \
-        \                  loc.flags |= 1;\n                        loc.geo_point = gp;\n                    }\n                    userFull.business_location = loc;\n\
-        \                    userFull.flags2 |= 2;\n                }\n            }\n            if (OrinXPreferences.syncBusinessInfo && obj.has(\"business_tz\"\
-        ) && obj.has(\"business_hours\")) {\n                String tz = obj.optString(\"business_tz\", \"\");\n                JSONArray arr = obj.optJSONArray(\"\
-        business_hours\");\n                if (!tz.isEmpty() && arr != null && arr.length() > 0) {\n                    TL_account.TL_businessWorkHours wh = new\
-        \ TL_account.TL_businessWorkHours();\n                    wh.timezone_id = tz;\n                    for (int i = 0; i < arr.length(); i++) {\n           \
-        \             JSONObject po = arr.getJSONObject(i);\n                        TL_account.TL_businessWeeklyOpen p = new TL_account.TL_businessWeeklyOpen();\n\
-        \                        p.start_minute = po.optInt(\"s\", 0);\n                        p.end_minute = po.optInt(\"e\", 0);\n                        wh.weekly_open.add(p);\n\
-        \                    }\n                    userFull.business_work_hours = wh;\n                    userFull.flags2 |= 1;\n                }\n           \
-        \ }\n        } catch (Exception ignored) {}\n    }\n}\nEOF\n\ncat <<'EOF' > TMessagesProj/src/main/java/com/orinx/sync/OrinXSyncManager.java\npackage com.orinx.sync;\n\
+        \     }\n        } catch (Exception ignored) {}\n        saveAndPush(userId, obj);\n    }\n\n    public static void saveBusinessWorkHoursRaw(long userId,\
+        \ String timezoneId, List<?> periods) {\n        JSONObject obj = loadMutable(userId);\n        try {\n            if (timezoneId != null && periods != null\
+        \ && !periods.isEmpty()) {\n                obj.put(\"business_tz\", timezoneId);\n                JSONArray arr = new JSONArray();\n                for (Object\
+        \ p : periods) {\n                    JSONObject po = new JSONObject();\n                    po.put(\"s\", getInt(p, \"start_minute\", 0));\n            \
+        \        po.put(\"e\", getInt(p, \"end_minute\", 0));\n                    arr.put(po);\n                }\n                obj.put(\"business_hours\", arr);\n\
+        \            } else {\n                obj.remove(\"business_tz\");\n                obj.remove(\"business_hours\");\n            }\n        } catch (Exception\
+        \ ignored) {}\n        saveAndPush(userId, obj);\n    }\n\n    private static final java.util.concurrent.ConcurrentHashMap<Long, Long> LAST_FETCH_MS = new\
+        \ java.util.concurrent.ConcurrentHashMap<>();\n    private static void maybeAutoFetchUser(long userId, boolean isSelf) {\n        if (userId <= 0L) return;\n\
+        \        long now = System.currentTimeMillis();\n        long cooldown = isSelf ? 10_000L : 60_000L;\n        Long prev = LAST_FETCH_MS.get(userId);\n   \
+        \     if (prev != null && now - prev < cooldown) return;\n        LAST_FETCH_MS.put(userId, now);\n        try {\n            ArrayList<Long> ids = new ArrayList<>();\n\
+        \            ids.add(userId);\n            OrinXSyncManager.fetchProfiles(ids, null);\n        } catch (Exception ignored) {}\n    }\n\n    public static\
+        \ void applyToUser(TLGen_User user) {\n        if (user == null) return;\n        if (user.self && OrinXPreferences.isLocalPremiumEnabled()) {\n         \
+        \   user.premium = true;\n        }\n        if (user.self) {\n            maybeAutoFetchUser(user.id, true);\n        }\n        JSONObject obj = load(user.id);\n\
+        \        if (obj == null) return;\n        try {\n            if (obj.has(\"name_color\") && obj.optInt(\"name_color\", -1) >= 0) {\n                Object\
+        \ pc = getField(user, \"color\");\n                if (pc == null) {\n                    pc = newByName(\"org.telegram.tlgen.TLGen_PeerColor_peerColor\"\
+        , \"org.telegram.tgnet.TLRPC$TL_peerColor\");\n                    setField(user, \"color\", pc);\n                }\n                if (pc != null) {\n\
+        \                    orInt(user, \"flags2\", 256);\n                    orInt(pc, \"flags\", 1);\n                    setField(pc, \"color\", obj.optInt(\"\
+        name_color\", 0));\n                    long bg = obj.optLong(\"name_bg_emoji\", 0L);\n                    if (bg != 0L) {\n                        orInt(pc,\
+        \ \"flags\", 2);\n                        setField(pc, \"background_emoji_id\", bg);\n                    }\n                }\n            }\n          \
+        \  if (obj.has(\"profile_color\") && obj.optInt(\"profile_color\", -1) >= 0) {\n                Object pc = getField(user, \"profile_color\");\n         \
+        \       if (pc == null) {\n                    pc = newByName(\"org.telegram.tlgen.TLGen_PeerColor_peerColor\", \"org.telegram.tgnet.TLRPC$TL_peerColor\"\
+        );\n                    setField(user, \"profile_color\", pc);\n                }\n                if (pc != null) {\n                    orInt(user, \"flags2\"\
+        , 512);\n                    orInt(pc, \"flags\", 1);\n                    setField(pc, \"color\", obj.optInt(\"profile_color\", 0));\n                  \
+        \  long bg = obj.optLong(\"profile_bg_emoji\", 0L);\n                    if (bg != 0L) {\n                        orInt(pc, \"flags\", 2);\n             \
+        \           setField(pc, \"background_emoji_id\", bg);\n                    }\n                }\n            }\n            if (obj.has(\"emoji_status_id\"\
+        )) {\n                long docId = obj.optLong(\"emoji_status_id\", 0L);\n                int until = obj.optInt(\"emoji_status_until\", 0);\n           \
+        \     if (docId != 0L) {\n                    Object st = newByName(\"org.telegram.tlgen.TLGen_EmojiStatus_emojiStatus\", \"org.telegram.tgnet.TLRPC$TL_emojiStatus\"\
+        );\n                    if (st != null) {\n                        setField(st, \"document_id\", docId);\n                        if (until > 0) {\n     \
+        \                       orInt(st, \"flags\", 1);\n                            setField(st, \"until\", until);\n                        }\n               \
+        \         setField(user, \"emoji_status\", st);\n                    }\n                }\n            }\n        } catch (Exception ignored) {}\n    }\n\n\
+        \    public static void applyToUserFull(long userId, TLGen_UserFull userFull) {\n        if (userFull == null || userId <= 0L) return;\n        maybeAutoFetchUser(userId,\
+        \ false);\n        JSONObject obj = load(userId);\n        if (obj == null) return;\n        try {\n            if (OrinXPreferences.syncBusinessInfo && obj.has(\"\
+        business_address\")) {\n                String addr = obj.optString(\"business_address\", \"\");\n                if (!addr.isEmpty()) {\n               \
+        \     Object loc = newByName(\"org.telegram.tlgen.TLGen_BusinessLocation_businessLocation\", \"org.telegram.tgnet.TLRPC$TL_businessLocation\");\n        \
+        \            if (loc != null) {\n                        setField(loc, \"address\", addr);\n                        if (obj.has(\"business_lat\") && obj.has(\"\
+        business_lng\")) {\n                            Object gp = newByName(\"org.telegram.tlgen.TLGen_GeoPoint_geoPoint\", \"org.telegram.tgnet.TLRPC$TL_geoPoint\"\
+        );\n                            if (gp != null) {\n                                setField(gp, \"lat\", obj.optDouble(\"business_lat\", 0.0));\n        \
+        \                        setField(gp, \"_long\", obj.optDouble(\"business_lng\", 0.0));\n                                orInt(loc, \"flags\", 1);\n     \
+        \                           setField(loc, \"geo_point\", gp);\n                            }\n                        }\n                        setField(userFull,\
+        \ \"business_location\", loc);\n                        orInt(userFull, \"flags2\", 2);\n                    }\n                }\n            }\n       \
+        \     if (OrinXPreferences.syncBusinessInfo && obj.has(\"business_tz\") && obj.has(\"business_hours\")) {\n                String tz = obj.optString(\"business_tz\"\
+        , \"\");\n                JSONArray arr = obj.optJSONArray(\"business_hours\");\n                if (!tz.isEmpty() && arr != null && arr.length() > 0) {\n\
+        \                    Object wh = newByName(\"org.telegram.tlgen.TLGen_BusinessWorkHours_businessWorkHours\", \"org.telegram.tgnet.tl.TL_account$TL_businessWorkHours\"\
+        );\n                    if (wh != null) {\n                        setField(wh, \"timezone_id\", tz);\n                        Object weekly = getField(wh,\
+        \ \"weekly_open\");\n                        if (weekly instanceof List) {\n                            @SuppressWarnings(\"unchecked\")\n               \
+        \             List<Object> wl = (List<Object>) weekly;\n                            for (int i = 0; i < arr.length(); i++) {\n                           \
+        \     JSONObject po = arr.getJSONObject(i);\n                                Object p = newByName(\"org.telegram.tlgen.TLGen_BusinessWeeklyOpen_businessWeeklyOpen\"\
+        , \"org.telegram.tgnet.tl.TL_account$TL_businessWeeklyOpen\");\n                                if (p != null) {\n                                    setField(p,\
+        \ \"start_minute\", po.optInt(\"s\", 0));\n                                    setField(p, \"end_minute\", po.optInt(\"e\", 0));\n                       \
+        \             wl.add(p);\n                                }\n                            }\n                        }\n                        setField(userFull,\
+        \ \"business_work_hours\", wh);\n                        orInt(userFull, \"flags2\", 1);\n                    }\n                }\n            }\n      \
+        \  } catch (Exception ignored) {}\n    }\n}\nEOF\n\ncat <<'EOF' > TMessagesProj/src/main/java/com/orinx/sync/OrinXSyncManager.java\npackage com.orinx.sync;\n\
         \nimport com.orinx.OrinXBuildConfig;\nimport com.orinx.OrinXPreferences;\nimport org.json.JSONArray;\nimport org.json.JSONObject;\nimport java.io.BufferedReader;\n\
         import java.io.InputStreamReader;\nimport java.io.OutputStream;\nimport java.net.HttpURLConnection;\nimport java.net.URL;\nimport java.nio.charset.StandardCharsets;\n\
         import java.util.ArrayList;\nimport java.util.List;\nimport java.util.Map;\nimport java.util.concurrent.ConcurrentHashMap;\nimport java.util.concurrent.ExecutorService;\n\
@@ -464,7 +492,7 @@ jobs:
         \ dialogId > 0L ? dialogId : 0L;\n    }\n\n    private static boolean notEmpty(String s) {\n        return s != null && !s.trim().isEmpty() && !s.startsWith(\"\
         ${\");\n    }\n\n    private static String trimSlash(String s) {\n        return s.replaceAll(\"/+$\", \"\");\n    }\n\n    public static String canonicalDialogKey(long\
         \ myUserId, long peerId) {\n        if (peerId > 0L && myUserId > 0L) {\n            long a = Math.min(myUserId, peerId);\n            long b = Math.max(myUserId,\
-        \ peerId);\n            return \"dm:\" + a + \":\" + b;\n        }\n        return \"ch:\" + peerId;\n    }\n\n    public static long extractPeerId(TLRPC.InputPeer\
+        \ peerId);\n            return \"dm:\" + a + \":\" + b;\n        }\n        return \"ch:\" + peerId;\n    }\n\n    public static long extractPeerId(Object\
         \ peer) {\n        if (peer == null) return 0L;\n        if (peer.user_id != 0L) return peer.user_id;\n        if (peer.chat_id != 0L) return -peer.chat_id;\n\
         \        if (peer.channel_id != 0L) return -peer.channel_id;\n        return 0L;\n    }\n\n    private static List<String> getEndpoints() {\n        List<String>\
         \ list = new ArrayList<>();\n        if (notEmpty(OrinXBuildConfig.WORKER_URL)) list.add(trimSlash(OrinXBuildConfig.WORKER_URL.trim()));\n        if (notEmpty(OrinXBuildConfig.FALLBACK_URL))\
@@ -490,10 +518,12 @@ jobs:
         \ }\n        if (customCopy.isEmpty()) {\n            return original;\n        }\n        final long myUid = UserConfig.getInstance(currentAccount).getClientUserId();\n\
         \        final long peerId = extractPeerId(req.peer);\n        final String dialogKey = canonicalDialogKey(myUid, peerId);\n\n        return (response, error)\
         \ -> {\n            if (error == null && response != null) {\n                try {\n                    int sentMsgId = 0;\n                    int sentDate\
-        \ = 0;\n                    if (response instanceof TLRPC.TL_updateShortSentMessage) {\n                        TLRPC.TL_updateShortSentMessage sm = (TLRPC.TL_updateShortSentMessage)\
-        \ response;\n                        sentMsgId = sm.id;\n                        sentDate = sm.date;\n                    } else if (response instanceof TLRPC.Updates)\
-        \ {\n                        TLRPC.Updates ups = (TLRPC.Updates) response;\n                        sentDate = ups.date;\n                        if (ups.updates\
-        \ != null) {\n                            for (TLRPC.Update u : ups.updates) {\n                                if (u != null && \"TL_updateMessageID\".equals(u.getClass().getSimpleName()))\
+        \ = 0;\n                    if (response != null && response.getClass().getSimpleName().contains(\"updateShortSentMessage\")) {\n                        try\
+        \ { sentMsgId = response.getClass().getField(\"id\").getInt(response); } catch (Throwable ignored) {}\n                        try { sentDate = response.getClass().getField(\"\
+        date\").getInt(response); } catch (Throwable ignored) {}\n                    } else if (response != null) {\n                        try { sentDate = response.getClass().getField(\"\
+        date\").getInt(response); } catch (Throwable ignored) {}\n                        Object upsList = null;\n                        try { upsList = response.getClass().getField(\"\
+        updates\").get(response); } catch (Throwable ignored) {}\n                        if (upsList instanceof java.util.List) {\n                            for\
+        \ (Object u : (java.util.List<?>) upsList) {\n                                if (u != null && \"TL_updateMessageID\".equals(u.getClass().getSimpleName()))\
         \ {\n                                    sentMsgId = u.getClass().getField(\"id\").getInt(u);\n                                    break;\n              \
         \                  }\n                            }\n                        }\n                    }\n                    if (sentMsgId > 0) {\n        \
         \                int syncId = computeSyncMsgId(peerId, sentMsgId, myUid, sentDate);\n                        LOCAL_TO_SYNC_ID.put(dialogKey + \":\" + sentMsgId,\
@@ -509,16 +539,16 @@ jobs:
         \                body.put(\"msg_id\", msgId);\n                body.put(\"sender_id\", senderId);\n                body.put(\"entities\", arr);\n        \
         \        request(\"POST\", \"/emoji\", body.toString());\n            } catch (Exception ignored) {}\n        });\n    }\n\n    private static void rebuildMessageObject(Object\
         \ msgObj, android.view.View view) {\n        if (msgObj == null) return;\n        try {\n            java.lang.reflect.Field f = msgObj.getClass().getField(\"\
-        emojiOnly\");\n            f.setInt(msgObj, 0);\n        } catch (Exception ignored) {}\n        try {\n            java.lang.reflect.Method mt = msgObj.getClass().getMethod(\"\
+        emojiOnlyCount\");\n            f.setInt(msgObj, 0);\n        } catch (Exception ignored) {}\n        try {\n            java.lang.reflect.Method mt = msgObj.getClass().getMethod(\"\
         setType\");\n            mt.invoke(msgObj);\n        } catch (Exception ignored) {}\n        try {\n            java.lang.reflect.Method m1 = msgObj.getClass().getMethod(\"\
         applyNewText\");\n            m1.invoke(msgObj);\n        } catch (Exception ignored) {}\n        try {\n            java.lang.reflect.Method m2 = msgObj.getClass().getMethod(\"\
         resetLayout\");\n            m2.invoke(msgObj);\n        } catch (Exception ignored) {}\n        try {\n            java.lang.reflect.Method m3 = msgObj.getClass().getMethod(\"\
-        generateLayout\", TLRPC.User.class);\n            m3.invoke(msgObj, (Object) null);\n        } catch (Exception ignored) {}\n        if (view != null) {\n\
-        \            try { view.requestLayout(); view.invalidate(); } catch (Exception ignored) {}\n        }\n    }\n\n    public static void applyOrFetchEmojisObj(int\
-        \ currentAccount, long dialogId, org.telegram.messenger.MessageObject msgObj, android.view.View view) {\n        if (msgObj == null || msgObj.messageOwner\
-        \ == null) return;\n        final TLRPC.Message msg = msgObj.messageOwner;\n        if (msg.id <= 0 || msg.message == null || msg.message.isEmpty()) return;\n\
-        \        long myUid = UserConfig.getInstance(currentAccount).getClientUserId();\n        final String dialogKey = canonicalDialogKey(myUid, dialogId);\n \
-        \       final long senderId = resolveSenderId(myUid, dialogId, msg);\n        final int syncId = computeSyncMsgId(dialogId, msg.id, senderId, msg.date);\n\
+        generateLayout\", org.telegram.tlgen.TLGen_User.class);\n            m3.invoke(msgObj, (Object) null);\n        } catch (Exception ignored) {}\n        if\
+        \ (view != null) {\n            try { view.requestLayout(); view.invalidate(); } catch (Exception ignored) {}\n        }\n    }\n\n    public static void\
+        \ applyOrFetchEmojisObj(int currentAccount, long dialogId, org.telegram.messenger.MessageObject msgObj, android.view.View view) {\n        if (msgObj == null\
+        \ || msgObj.messageOwner == null) return;\n        final TLRPC.Message msg = msgObj.messageOwner;\n        if (msg.id <= 0 || msg.message == null || msg.message.isEmpty())\
+        \ return;\n        long myUid = UserConfig.getInstance(currentAccount).getClientUserId();\n        final String dialogKey = canonicalDialogKey(myUid, dialogId);\n\
+        \        final long senderId = resolveSenderId(myUid, dialogId, msg);\n        final int syncId = computeSyncMsgId(dialogId, msg.id, senderId, msg.date);\n\
         \        LOCAL_TO_SYNC_ID.put(dialogKey + \":\" + msg.id, syncId);\n        final String cacheKey = dialogKey + \":\" + syncId;\n\n        JSONArray cached\
         \ = EMOJI_CACHE.get(cacheKey);\n        if (cached != null && cached.length() > 0) {\n            if (injectEntities(msg, cached)) {\n                rebuildMessageObject(msgObj,\
         \ view);\n            }\n            return;\n        }\n        long _now = System.currentTimeMillis();\n        Long _lastEm = EMOJI_LAST_FETCH_MS.get(cacheKey);\n\
@@ -575,47 +605,47 @@ jobs:
         \ ? counts.get(docId) : 0) + 1);\n                if (uid == myUid) myChosen.add(docId);\n            }\n            if (counts.isEmpty()) {\n           \
         \     if (msg.reactions != null && msg.reactions.results != null) {\n                    boolean removed = msg.reactions.results.removeIf(rc -> rc != null\
         \ && rc.reaction instanceof TLRPC.TL_reactionCustomEmoji);\n                    if (removed) changed = true;\n                }\n                return changed;\n\
-        \            }\n            if (msg.reactions == null) {\n                msg.reactions = new TLRPC.TL_messageReactions();\n                msg.flags |= 1048576;\n\
-        \            }\n            if (msg.reactions.results == null) {\n                msg.reactions.results = new ArrayList<>();\n            }\n            boolean\
-        \ removed = msg.reactions.results.removeIf(rc -> rc != null && rc.reaction instanceof TLRPC.TL_reactionCustomEmoji && !counts.containsKey(((TLRPC.TL_reactionCustomEmoji)\
-        \ rc.reaction).document_id));\n            if (removed) changed = true;\n\n            int orderIdx = 0;\n            for (java.util.Map.Entry<Long, Integer>\
-        \ entry : counts.entrySet()) {\n                long docId = entry.getKey();\n                int cnt = entry.getValue();\n                boolean chosen\
-        \ = myChosen.contains(docId);\n                TLRPC.ReactionCount found = null;\n                for (TLRPC.ReactionCount rc : msg.reactions.results) {\n\
-        \                    if (rc != null && rc.reaction instanceof TLRPC.TL_reactionCustomEmoji) {\n                        if (((TLRPC.TL_reactionCustomEmoji)\
-        \ rc.reaction).document_id == docId) {\n                            found = rc;\n                            break;\n                        }\n         \
-        \           }\n                }\n                if (found == null) {\n                    TLRPC.TL_reactionCount rc = new TLRPC.TL_reactionCount();\n  \
-        \                  TLRPC.TL_reactionCustomEmoji ce = new TLRPC.TL_reactionCustomEmoji();\n                    ce.document_id = docId;\n                  \
-        \  rc.reaction = ce;\n                    rc.count = cnt;\n                    rc.chosen = chosen;\n                    rc.chosen_order = chosen ? orderIdx++\
-        \ : -1;\n                    msg.reactions.results.add(rc);\n                    changed = true;\n                } else if (found.count != cnt || found.chosen\
-        \ != chosen) {\n                    found.count = cnt;\n                    found.chosen = chosen;\n                    changed = true;\n                }\n\
-        \            }\n        } catch (Exception ignored) {}\n        return changed;\n    }\n\n    public static void applyOrFetchReactionsObj(int currentAccount,\
-        \ long dialogId, org.telegram.messenger.MessageObject msgObj, android.view.View view) {\n        if (msgObj == null || msgObj.messageOwner == null) return;\n\
-        \        final TLRPC.Message msg = msgObj.messageOwner;\n        if (msg.id <= 0) return;\n        final long myUid = UserConfig.getInstance(currentAccount).getClientUserId();\n\
-        \        final String dialogKey = canonicalDialogKey(myUid, dialogId);\n        final long senderId = resolveSenderId(myUid, dialogId, msg);\n        final\
-        \ int syncId = computeSyncMsgId(dialogId, msg.id, senderId, msg.date);\n        LOCAL_TO_SYNC_ID.put(dialogKey + \":\" + msg.id, syncId);\n        final String\
-        \ cacheKey = dialogKey + \":\" + syncId;\n\n        JSONArray cached = REACTION_CACHE.get(cacheKey);\n        if (cached != null && cached.length() > 0) {\n\
-        \            if (injectReactions(msg, cached, myUid)) {\n                rebuildMessageObject(msgObj, view);\n            }\n        }\n        long _nowR\
-        \ = System.currentTimeMillis();\n        Long _lastRx = REACTION_LAST_FETCH_MS.get(cacheKey);\n        if (_lastRx != null && _nowR - _lastRx < 15_000L) {\n\
-        \            return;\n        }\n        REACTION_LAST_FETCH_MS.put(cacheKey, _nowR);\n        final int targetMsgId = syncId;\n        EXEC.execute(() ->\
-        \ {\n            try {\n                String res = request(\"GET\", \"/reactions?dialog_key=\" + java.net.URLEncoder.encode(dialogKey, \"UTF-8\") + \"&ids=\"\
-        \ + targetMsgId, null);\n                if (res == null) return;\n                JSONObject root = new JSONObject(res);\n                JSONObject rxMap\
-        \ = root.optJSONObject(\"reactions\");\n                if (rxMap != null && rxMap.has(String.valueOf(targetMsgId))) {\n                    JSONArray arr\
-        \ = rxMap.optJSONArray(String.valueOf(targetMsgId));\n                    if (arr != null && arr.length() > 0) {\n                        REACTION_CACHE.put(cacheKey,\
-        \ arr);\n                        AndroidUtilities.runOnUIThread(() -> {\n                            if (injectReactions(msg, arr, myUid)) {\n           \
-        \                     rebuildMessageObject(msgObj, view);\n                            }\n                        });\n                        return;\n \
-        \                   }\n                }\n                REACTION_CACHE.put(cacheKey, new JSONArray());\n            } catch (Exception ignored) {}\n   \
-        \     });\n    }\n\n    public static void saveBusinessExtra(long userId, String kind, String payloadJson) {\n        if (userId == 0L) return;\n        EXEC.execute(()\
-        \ -> {\n            try {\n                JSONObject body = new JSONObject();\n                body.put(\"user_id\", userId);\n                if (\"away\"\
-        .equals(kind)) {\n                    body.put(\"away_enabled\", true);\n                    body.put(\"away_message\", payloadJson != null ? payloadJson\
-        \ : \"\");\n                } else if (\"greeting\".equals(kind)) {\n                    body.put(\"greeting_enabled\", true);\n                    body.put(\"\
-        greeting_message\", payloadJson != null ? payloadJson : \"\");\n                } else if (\"intro\".equals(kind)) {\n                    body.put(\"intro_title\"\
-        , payloadJson != null ? payloadJson : \"\");\n                }\n                request(\"POST\", \"/business\", body.toString());\n            } catch (Exception\
-        \ ignored) {}\n        });\n    }\n\n    public static void fetchBusinessExtra(long userId) {\n        if (userId == 0L) return;\n        EXEC.execute(()\
-        \ -> {\n            try {\n                String res = request(\"GET\", \"/business?ids=\" + userId, null);\n                if (res == null) return;\n \
-        \               JSONObject root = new JSONObject(res);\n                JSONObject biz = root.optJSONObject(\"business\");\n                if (biz != null\
-        \ && biz.has(String.valueOf(userId))) {\n                    BIZ_CACHE.put(userId, biz.getJSONObject(String.valueOf(userId)));\n                }\n      \
-        \      } catch (Exception ignored) {}\n        });\n    }\n\n    public static JSONObject getCachedBusiness(long userId) {\n        return BIZ_CACHE.get(userId);\n\
-        \    }\n}\nEOF\n\n"
+        \            }\n            if (msg.reactions == null) {\n                try { msg.reactions = (TLRPC.TL_messageReactions) Class.forName(\"org.telegram.tgnet.TLRPC$TL_messageReactions\"\
+        ).getDeclaredConstructor().newInstance(); } catch (Throwable ignored) { return; }\n                msg.flags |= 1048576;\n            }\n            if (msg.reactions.results\
+        \ == null) {\n                msg.reactions.results = new ArrayList<>();\n            }\n            boolean removed = msg.reactions.results.removeIf(rc ->\
+        \ rc != null && rc.reaction instanceof TLRPC.TL_reactionCustomEmoji && !counts.containsKey(((TLRPC.TL_reactionCustomEmoji) rc.reaction).document_id));\n \
+        \           if (removed) changed = true;\n\n            int orderIdx = 0;\n            for (java.util.Map.Entry<Long, Integer> entry : counts.entrySet())\
+        \ {\n                long docId = entry.getKey();\n                int cnt = entry.getValue();\n                boolean chosen = myChosen.contains(docId);\n\
+        \                TLRPC.ReactionCount found = null;\n                for (TLRPC.ReactionCount rc : msg.reactions.results) {\n                    if (rc !=\
+        \ null && rc.reaction instanceof TLRPC.TL_reactionCustomEmoji) {\n                        if (((TLRPC.TL_reactionCustomEmoji) rc.reaction).document_id ==\
+        \ docId) {\n                            found = rc;\n                            break;\n                        }\n                    }\n              \
+        \  }\n                if (found == null) {\n                    TLRPC.TL_reactionCount rc = new TLRPC.TL_reactionCount();\n                    TLRPC.TL_reactionCustomEmoji\
+        \ ce = new TLRPC.TL_reactionCustomEmoji();\n                    ce.document_id = docId;\n                    rc.reaction = ce;\n                    rc.count\
+        \ = cnt;\n                    rc.chosen = chosen;\n                    rc.chosen_order = chosen ? orderIdx++ : -1;\n                    msg.reactions.results.add(rc);\n\
+        \                    changed = true;\n                } else if (found.count != cnt || found.chosen != chosen) {\n                    found.count = cnt;\n\
+        \                    found.chosen = chosen;\n                    changed = true;\n                }\n            }\n        } catch (Exception ignored) {}\n\
+        \        return changed;\n    }\n\n    public static void applyOrFetchReactionsObj(int currentAccount, long dialogId, org.telegram.messenger.MessageObject\
+        \ msgObj, android.view.View view) {\n        if (msgObj == null || msgObj.messageOwner == null) return;\n        final TLRPC.Message msg = msgObj.messageOwner;\n\
+        \        if (msg.id <= 0) return;\n        final long myUid = UserConfig.getInstance(currentAccount).getClientUserId();\n        final String dialogKey =\
+        \ canonicalDialogKey(myUid, dialogId);\n        final long senderId = resolveSenderId(myUid, dialogId, msg);\n        final int syncId = computeSyncMsgId(dialogId,\
+        \ msg.id, senderId, msg.date);\n        LOCAL_TO_SYNC_ID.put(dialogKey + \":\" + msg.id, syncId);\n        final String cacheKey = dialogKey + \":\" + syncId;\n\
+        \n        JSONArray cached = REACTION_CACHE.get(cacheKey);\n        if (cached != null && cached.length() > 0) {\n            if (injectReactions(msg, cached,\
+        \ myUid)) {\n                rebuildMessageObject(msgObj, view);\n            }\n        }\n        long _nowR = System.currentTimeMillis();\n        Long\
+        \ _lastRx = REACTION_LAST_FETCH_MS.get(cacheKey);\n        if (_lastRx != null && _nowR - _lastRx < 15_000L) {\n            return;\n        }\n        REACTION_LAST_FETCH_MS.put(cacheKey,\
+        \ _nowR);\n        final int targetMsgId = syncId;\n        EXEC.execute(() -> {\n            try {\n                String res = request(\"GET\", \"/reactions?dialog_key=\"\
+        \ + java.net.URLEncoder.encode(dialogKey, \"UTF-8\") + \"&ids=\" + targetMsgId, null);\n                if (res == null) return;\n                JSONObject\
+        \ root = new JSONObject(res);\n                JSONObject rxMap = root.optJSONObject(\"reactions\");\n                if (rxMap != null && rxMap.has(String.valueOf(targetMsgId)))\
+        \ {\n                    JSONArray arr = rxMap.optJSONArray(String.valueOf(targetMsgId));\n                    if (arr != null && arr.length() > 0) {\n  \
+        \                      REACTION_CACHE.put(cacheKey, arr);\n                        AndroidUtilities.runOnUIThread(() -> {\n                            if\
+        \ (injectReactions(msg, arr, myUid)) {\n                                rebuildMessageObject(msgObj, view);\n                            }\n             \
+        \           });\n                        return;\n                    }\n                }\n                REACTION_CACHE.put(cacheKey, new JSONArray());\n\
+        \            } catch (Exception ignored) {}\n        });\n    }\n\n    public static void saveBusinessExtra(long userId, String kind, String payloadJson)\
+        \ {\n        if (userId == 0L) return;\n        EXEC.execute(() -> {\n            try {\n                JSONObject body = new JSONObject();\n           \
+        \     body.put(\"user_id\", userId);\n                if (\"away\".equals(kind)) {\n                    body.put(\"away_enabled\", true);\n              \
+        \      body.put(\"away_message\", payloadJson != null ? payloadJson : \"\");\n                } else if (\"greeting\".equals(kind)) {\n                  \
+        \  body.put(\"greeting_enabled\", true);\n                    body.put(\"greeting_message\", payloadJson != null ? payloadJson : \"\");\n                }\
+        \ else if (\"intro\".equals(kind)) {\n                    body.put(\"intro_title\", payloadJson != null ? payloadJson : \"\");\n                }\n      \
+        \          request(\"POST\", \"/business\", body.toString());\n            } catch (Exception ignored) {}\n        });\n    }\n\n    public static void fetchBusinessExtra(long\
+        \ userId) {\n        if (userId == 0L) return;\n        EXEC.execute(() -> {\n            try {\n                String res = request(\"GET\", \"/business?ids=\"\
+        \ + userId, null);\n                if (res == null) return;\n                JSONObject root = new JSONObject(res);\n                JSONObject biz = root.optJSONObject(\"\
+        business\");\n                if (biz != null && biz.has(String.valueOf(userId))) {\n                    BIZ_CACHE.put(userId, biz.getJSONObject(String.valueOf(userId)));\n\
+        \                }\n            } catch (Exception ignored) {}\n        });\n    }\n\n    public static JSONObject getCachedBusiness(long userId) {\n    \
+        \    return BIZ_CACHE.get(userId);\n    }\n}\nEOF\n\n"
     - name: Rebrand app to OriNGram (name, header, package ID, WebP icon)
       run: "python3 -m pip install --quiet pillow\npython3 - <<'PY'\nimport os, re, glob\nfrom PIL import Image\n\nreport = []\n\n# 1. gradle.properties APP_PACKAGE\
         \ -> com.orinx.oringram (no quotes!)\npkg_changed = 0\nfor cfg in [\"gradle.properties\", \"TMessagesProj/build.gradle\", \"build.gradle\"]:\n    if not os.path.exists(cfg):\n\
@@ -688,35 +718,34 @@ jobs:
         regex_once(\n    uc,\n    r\"(public boolean isPremium\\(\\)\\s*\\{)\",\n    r'\\1\\n        if (com.orinx.OrinXPreferences.isLocalPremiumEnabled()) { StackTraceElement[]\
         \ _st = Thread.currentThread().getStackTrace(); boolean _isFolder = false; for (int _i = 0; _i < Math.min(_st.length, 8); _i++) { String _cn = _st[_i].getClassName();\
         \ if (_cn.contains(\"DialogsActivity\") || _cn.contains(\"FilterTabsView\") || _cn.contains(\"FiltersSetupActivity\")) { _isFolder = true; break; } } if (!_isFolder)\
-        \ return true; }',\n    \"UserConfig.isPremium\"\n)\nreplace_once(\n    uc,\n    \"public TLRPC.User getCurrentUser() {\\n        synchronized (sync) {\\\
-        n            return currentUser;\\n        }\\n    }\",\n    \"public TLRPC.User getCurrentUser() {\\n        synchronized (sync) {\\n            if (currentUser\
+        \ return true; }',\n    \"UserConfig.isPremium\"\n)\nreplace_once(\n    uc,\n    \"public TLGen_User getCurrentUser() {\\n        synchronized (sync) {\\\
+        n            return currentUser;\\n        }\\n    }\",\n    \"public TLGen_User getCurrentUser() {\\n        synchronized (sync) {\\n            if (currentUser\
         \ != null) {\\n                com.orinx.OrinXLocalProfile.applyToUser(currentUser);\\n            }\\n            return currentUser;\\n        }\\n    }\"\
-        ,\n    \"UserConfig.getCurrentUser overlay\",\n    required=False\n)\n\n# 4. MessagesController.getUser & getUserFull overlay (verified exact lines 6803 &\
-        \ 7378)\nreplace_once(\n    mc,\n    \"public TLRPC.User getUser(Long id) {\\n        if (id == 0) {\\n            return UserConfig.getInstance(currentAccount).getCurrentUser();\\\
-        n        }\\n        return users.get(id);\\n    }\",\n    \"public TLRPC.User getUser(Long id) {\\n        if (id == 0) {\\n            return UserConfig.getInstance(currentAccount).getCurrentUser();\\\
-        n        }\\n        TLRPC.User orinxU = users.get(id);\\n        if (orinxU != null) {\\n            com.orinx.OrinXLocalProfile.applyToUser(orinxU);\\n\
-        \        }\\n        return orinxU;\\n    }\",\n    \"MessagesController.getUser overlay\",\n    required=False\n)\nreplace_once(\n    mc,\n    \"public TLRPC.UserFull\
-        \ getUserFull(long uid) {\\n        return fullUsers.get(uid);\\n    }\",\n    \"public TLRPC.UserFull getUserFull(long uid) {\\n        TLRPC.UserFull orinxF\
-        \ = fullUsers.get(uid);\\n        if (orinxF != null) {\\n            com.orinx.OrinXLocalProfile.applyToUserFull(uid, orinxF);\\n        }\\n        return\
-        \ orinxF;\\n    }\",\n    \"MessagesController.getUserFull overlay\",\n    required=False\n)\n\n# 5. MainPreferencesActivity.kt native OrinX Preferences button\
-        \ (verified exact)\nreplace_once(mp, \"        OTHER_CATEGORY,\", \"        OTHER_CATEGORY,\\n        ORINX_PREFERENCES,\", \"PreferenceItem.ORINX_PREFERENCES\"\
-        )\nreplace_once(\n    mp,\n    'items.add(uButton(PreferenceItem.OTHER_CATEGORY, getString(R.string.LocalOther), R.drawable.msg_fave, linkAlias = \"other\"\
-        ))',\n    'items.add(uButton(PreferenceItem.OTHER_CATEGORY, getString(R.string.LocalOther), R.drawable.msg_fave, linkAlias = \"other\"))\\n        items.add(uButton(PreferenceItem.ORINX_PREFERENCES,\
-        \ \"OrinX Preferences\", R.drawable.msg_fave, linkAlias = \"orinx\"))',\n    \"MainPreferencesActivity fillItems OrinX button\"\n)\nreplace_once(\n    mp,\n\
-        \    \"PreferenceItem.GENERAL_CATEGORY -> presentFragment(GeneralPreferencesActivity())\",\n    \"PreferenceItem.GENERAL_CATEGORY -> presentFragment(GeneralPreferencesActivity())\\\
-        n            PreferenceItem.ORINX_PREFERENCES -> presentFragment(com.orinx.OrinXPreferencesActivity())\",\n    \"MainPreferencesActivity onClick OrinX\"\n\
-        )\n\n# 6. Ghost Mode hooks (ALL 3 verified!)\nreplace_once(\n    mc,\n    \"public void markDialogAsRead(long dialogId, int maxPositiveId, int maxNegativeId,\
-        \ int maxDate, boolean popup, long threadId, int countDiff, boolean readNow, int scheduledCount) {\",\n    \"public void markDialogAsRead(long dialogId, int\
-        \ maxPositiveId, int maxNegativeId, int maxDate, boolean popup, long threadId, int countDiff, boolean readNow, int scheduledCount) {\\n        if (com.orinx.OrinXPreferences.shouldDontReadMessages())\
-        \ {\\n            return;\\n        }\",\n    \"Ghost Mode: markDialogAsRead\"\n)\nreplace_once(\n    mc,\n    \"TLRPC.TL_messages_setTyping req = new TLRPC.TL_messages_setTyping();\"\
-        ,\n    \"if (com.orinx.OrinXPreferences.shouldDontSendTyping()) {\\n                return false;\\n            }\\n            TLRPC.TL_messages_setTyping\
-        \ req = new TLRPC.TL_messages_setTyping();\",\n    \"Ghost Mode: setTyping\",\n    required=False\n)\nregex_once(\n    mc,\n    r\"(TL_account\\.updateStatus\\\
-        s+req\\s*=\\s*new\\s+TL_account\\.updateStatus\\(\\);\\s*req\\.offline\\s*=\\s*)false;\",\n    r\"\\1com.orinx.OrinXPreferences.shouldDontSendOnline();\"\
-        ,\n    \"Ghost Mode: updateStatus offline\",\n    required=False\n)\n\n\n# --- NEW VERIFIED HOOKS (Story Ghost Mode, Trash Icon Mark, Settings row) ---\n\
-        sc = \"TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java\"\nif os.path.exists(sc):\n    replace_once(\n        sc,\n        \"public\
-        \ boolean markStoryAsRead(TLGen_PeerStories userStories, TL_stories.StoryItem storyItem, boolean profile) {\",\n        \"public boolean markStoryAsRead(TLGen_PeerStories\
-        \ userStories, TL_stories.StoryItem storyItem, boolean profile) {\\n        if (com.orinx.OrinXPreferences.shouldBlockStoryRead()) { return false; }\",\n\
-        \        \"Ghost Mode: StoriesController.markStoryAsRead\",\n        required=False\n    )\n\ncmc = \"TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java\"\
+        ,\n    \"UserConfig.getCurrentUser overlay\"\n)\n\n# 4. MessagesController.getUser & getUserFull overlay (verified exact lines 6803 & 7378)\nreplace_once(\n\
+        \    mc,\n    \"public TLGen_User getUser(Long id) {\\n        if (id == 0) {\\n            return UserConfig.getInstance(currentAccount).getCurrentUser();\\\
+        n        }\\n        return users.get(id);\\n    }\",\n    \"public TLGen_User getUser(Long id) {\\n        if (id == 0) {\\n            return UserConfig.getInstance(currentAccount).getCurrentUser();\\\
+        n        }\\n        TLGen_User orinxU = users.get(id);\\n        if (orinxU != null) {\\n            com.orinx.OrinXLocalProfile.applyToUser(orinxU);\\n\
+        \        }\\n        return orinxU;\\n    }\",\n    \"MessagesController.getUser overlay\"\n)\nreplace_once(\n    mc,\n    \"public TLGen_UserFull getUserFull(long\
+        \ uid) {\\n        return fullUsers.get(uid);\\n    }\",\n    \"public TLGen_UserFull getUserFull(long uid) {\\n        TLGen_UserFull orinxF = fullUsers.get(uid);\\\
+        n        if (orinxF != null) {\\n            com.orinx.OrinXLocalProfile.applyToUserFull(uid, orinxF);\\n        }\\n        return orinxF;\\n    }\",\n \
+        \   \"MessagesController.getUserFull overlay\"\n)\n\n# 5. MainPreferencesActivity.kt native OrinX Preferences button (verified exact)\nreplace_once(mp, \"\
+        \        OTHER_CATEGORY,\", \"        OTHER_CATEGORY,\\n        ORINX_PREFERENCES,\", \"PreferenceItem.ORINX_PREFERENCES\")\nreplace_once(\n    mp,\n    'items.add(uButton(PreferenceItem.OTHER_CATEGORY,\
+        \ getString(R.string.LocalOther), R.drawable.msg_fave, linkAlias = \"other\"))',\n    'items.add(uButton(PreferenceItem.OTHER_CATEGORY, getString(R.string.LocalOther),\
+        \ R.drawable.msg_fave, linkAlias = \"other\"))\\n        items.add(uButton(PreferenceItem.ORINX_PREFERENCES, \"OrinX Preferences\", R.drawable.msg_fave, linkAlias\
+        \ = \"orinx\"))',\n    \"MainPreferencesActivity fillItems OrinX button\"\n)\nreplace_once(\n    mp,\n    \"PreferenceItem.GENERAL_CATEGORY -> presentFragment(GeneralPreferencesActivity())\"\
+        ,\n    \"PreferenceItem.GENERAL_CATEGORY -> presentFragment(GeneralPreferencesActivity())\\n            PreferenceItem.ORINX_PREFERENCES -> presentFragment(com.orinx.OrinXPreferencesActivity())\"\
+        ,\n    \"MainPreferencesActivity onClick OrinX\"\n)\n\n# 6. Ghost Mode hooks (ALL 3 verified!)\nreplace_once(\n    mc,\n    \"public void markDialogAsRead(long\
+        \ dialogId, int maxPositiveId, int maxNegativeId, int maxDate, boolean popup, long threadId, int countDiff, boolean readNow, int scheduledCount) {\",\n  \
+        \  \"public void markDialogAsRead(long dialogId, int maxPositiveId, int maxNegativeId, int maxDate, boolean popup, long threadId, int countDiff, boolean readNow,\
+        \ int scheduledCount) {\\n        if (com.orinx.OrinXPreferences.shouldDontReadMessages()) {\\n            return;\\n        }\",\n    \"Ghost Mode: markDialogAsRead\"\
+        \n)\nreplace_once(\n    mc,\n    \"TLMethod_messages_setTyping req = new TLMethod_messages_setTyping();\",\n    \"if (com.orinx.OrinXPreferences.shouldDontSendTyping())\
+        \ {\\n                return false;\\n            }\\n            TLMethod_messages_setTyping req = new TLMethod_messages_setTyping();\",\n    \"Ghost Mode:\
+        \ setTyping\"\n)\nregex_once(\n    mc,\n    r\"(TLMethod_account_updateStatus\\s+req\\s*=\\s*new\\s+TLMethod_account_updateStatus\\(\\);\\s*req\\.offline\\\
+        s*=\\s*)false;\",\n    r\"\\1com.orinx.OrinXPreferences.shouldDontSendOnline();\",\n    \"Ghost Mode: updateStatus offline\"\n)\n\n\n# --- NEW VERIFIED HOOKS\
+        \ (Story Ghost Mode, Trash Icon Mark, Settings row) ---\nsc = \"TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java\"\nif os.path.exists(sc):\n\
+        \    replace_once(\n        sc,\n        \"public boolean markStoryAsRead(TLGen_PeerStories userStories, TL_stories.StoryItem storyItem, boolean profile)\
+        \ {\",\n        \"public boolean markStoryAsRead(TLGen_PeerStories userStories, TL_stories.StoryItem storyItem, boolean profile) {\\n        if (com.orinx.OrinXPreferences.shouldBlockStoryRead())\
+        \ { return false; }\",\n        \"Ghost Mode: StoriesController.markStoryAsRead\",\n        required=False\n    )\n\ncmc = \"TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java\"\
         \nif os.path.exists(cmc):\n    replace_once(\n        cmc,\n        \"currentTimeString = new SpannableStringBuilder(timeString);\",\n        \"currentTimeString\
         \ = new SpannableStringBuilder(timeString);\\n        if (currentMessageObject != null && com.orinx.OrinXPreferences.isMessageDeleted(currentMessageObject.getDialogId(),\
         \ currentMessageObject.getId())) {\\n            currentTimeString = new SpannableStringBuilder(android.text.TextUtils.concat(com.orinx.OrinXPreferences.buildTrashSpan(getContext()),\
