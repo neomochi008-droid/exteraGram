@@ -1,4 +1,4 @@
-name: Inspect OrinX Hooks
+name: Inspect TLGen Types
 on:
   workflow_dispatch:
 jobs:
@@ -10,36 +10,55 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
-      - name: Print exact 5 unmatched signatures
+      - name: Check TLGen vs TLRPC compatibility
         run: |
           python3 - <<'PY'
           import os, re
 
-          def show_context(path, pattern, before=1, after=8, label=""):
-              print(f"\n=== {label} ({path}) ===")
+          def show_imports(path, label):
+              print(f"\n=== {label} ===")
               if not os.path.exists(path):
-                  print("MISSING FILE")
+                  print("MISSING")
                   return
-              lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
-              hits = 0
-              for i, line in enumerate(lines):
-                  if re.search(pattern, line):
-                      hits += 1
-                      if hits > 4:
-                          continue
-                      s = max(0, i - before)
-                      e = min(len(lines), i + after + 1)
-                      print(f"--- Match at line {i+1} ---")
-                      for j in range(s, e):
-                          print(f"{j+1}: {lines[j]}")
-              if hits == 0:
-                  print("NO MATCH")
+              for line in open(path, encoding="utf-8", errors="replace"):
+                  if line.startswith("import ") and ("tgnet" in line or "TLGen" in line or "TLMethod" in line):
+                      print(line.strip())
 
-          uc = "TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java"
-          mc = "TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java"
-          show_context(uc, r"getCurrentUser\s*\(", 0, 7, "UserConfig.getCurrentUser")
-          show_context(mc, r"public\s+\S+\s+getUser\s*\(\s*Long\s+id\s*\)", 0, 8, "MessagesController.getUser")
-          show_context(mc, r"public\s+\S+\s+getUserFull\s*\(\s*long\s+uid\s*\)", 0, 6, "MessagesController.getUserFull")
-          show_context(mc, r"setTyping\s*\(", 0, 5, "MessagesController.setTyping")
-          show_context(mc, r"updateStatus", 0, 6, "MessagesController.updateStatus")
+          show_imports("TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java", "UserConfig imports")
+          show_imports("TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java", "MessagesController imports (first 25)")
+
+          # Check if TLGen_User / TLGen_UserFull / TLRPC.User exist as files or classes
+          print("\n=== Search TLGen_User definition ===")
+          for root, _, files in os.walk("TMessagesProj/src/main/java"):
+              for fn in files:
+                  if fn in ("TLGen_User.java", "TLGen_UserFull.java", "TLRPC.java", "TL_account.java", "TLMethod_messages_sendReaction.java", "TLMethod_account_updateColor.java", "TLMethod_account_updateEmojiStatus.java"):
+                      fp = os.path.join(root, fn)
+                      head = "".join(open(fp, encoding="utf-8", errors="replace").readlines()[:15])
+                      m = re.search(r"(public\s+(?:abstract\s+|final\s+)?class\s+\S+[^{]*)", head)
+                      print(fp, "->", m.group(1).strip() if m else "no class match")
+
+          # Check if TLRPC.User is still defined inside TLRPC.java
+          tlrpc = "TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java"
+          if os.path.exists(tlrpc):
+              s = open(tlrpc, encoding="utf-8", errors="replace").read()
+              for tok in ["class User ", "class UserFull ", "class TL_peerColor", "class TL_emojiStatus", "class TL_messages_sendReaction", "class TL_businessLocation", "class TL_geoPoint"]:
+                  print(f"TLRPC contains '{tok}':", tok in s)
+          else:
+              print("TLRPC.java NOT FOUND")
+
+          tla = "TMessagesProj/src/main/java/org/telegram/tgnet/tl/TL_account.java"
+          if os.path.exists(tla):
+              s = open(tla, encoding="utf-8", errors="replace").read()
+              for tok in ["class updateColor", "class updateEmojiStatus", "class updateBusinessLocation", "class updateBusinessWorkHours", "class updateBusinessGreetingMessage", "class updateBusinessAwayMessage", "class updateBusinessIntro", "class TL_businessWorkHours", "class TL_businessWeeklyOpen"]:
+                  print(f"TL_account contains '{tok}':", tok in s)
+          else:
+              print("TL_account.java NOT FOUND")
+
+          # Check MessageObject.generateLayout signature
+          mo = "TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java"
+          if os.path.exists(mo):
+              print("\n=== MessageObject.generateLayout ===")
+              for i, l in enumerate(open(mo, encoding="utf-8", errors="replace"), 1):
+                  if "public void generateLayout(" in l:
+                      print(f"{i}: {l.strip()}")
           PY
