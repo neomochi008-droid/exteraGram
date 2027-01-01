@@ -821,38 +821,38 @@ jobs:
                 if (obj == null) return;
                 try {
                     if (obj.has("name_color") && obj.optInt("name_color", -1) >= 0) {
-                        Object pc = getField(user, "color");
-                        if (pc == null) {
-                            pc = newForField(user, "color", "org.telegram.tgnet.TLRPC$TL_peerColor", "org.telegram.tlgen.TLGen_PeerColor_peerColor");
-                            setField(user, "color", pc);
+                        org.telegram.tgnet.TLRPC.TL_peerColor nc = (user.color instanceof org.telegram.tgnet.TLRPC.TL_peerColor)
+                            ? (org.telegram.tgnet.TLRPC.TL_peerColor) user.color
+                            : new org.telegram.tgnet.TLRPC.TL_peerColor();
+                        nc.flags |= 1;
+                        nc.color = obj.optInt("name_color", 0);
+                        long bg = obj.optLong("name_bg_emoji", 0L);
+                        if (bg != 0L) {
+                            nc.flags |= 2;
+                            nc.background_emoji_id = bg;
+                        } else {
+                            nc.flags &= ~2;
+                            nc.background_emoji_id = 0L;
                         }
-                        if (pc != null) {
-                            orInt(user, "flags2", 256);
-                            orInt(pc, "flags", 1);
-                            setField(pc, "color", obj.optInt("name_color", 0));
-                            long bg = obj.optLong("name_bg_emoji", 0L);
-                            if (bg != 0L) {
-                                orInt(pc, "flags", 2);
-                                setField(pc, "background_emoji_id", bg);
-                            }
-                        }
+                        user.color = nc;
+                        user.flags2 |= 256;
                     }
                     if (obj.has("profile_color") && obj.optInt("profile_color", -1) >= 0) {
-                        Object pc = getField(user, "profile_color");
-                        if (pc == null) {
-                            pc = newForField(user, "profile_color", "org.telegram.tgnet.TLRPC$TL_peerColor", "org.telegram.tlgen.TLGen_PeerColor_peerColor");
-                            setField(user, "profile_color", pc);
+                        org.telegram.tgnet.TLRPC.TL_peerColor pc = (user.profile_color instanceof org.telegram.tgnet.TLRPC.TL_peerColor)
+                            ? (org.telegram.tgnet.TLRPC.TL_peerColor) user.profile_color
+                            : new org.telegram.tgnet.TLRPC.TL_peerColor();
+                        pc.flags |= 1;
+                        pc.color = obj.optInt("profile_color", 0);
+                        long bg = obj.optLong("profile_bg_emoji", 0L);
+                        if (bg != 0L) {
+                            pc.flags |= 2;
+                            pc.background_emoji_id = bg;
+                        } else {
+                            pc.flags &= ~2;
+                            pc.background_emoji_id = 0L;
                         }
-                        if (pc != null) {
-                            orInt(user, "flags2", 512);
-                            orInt(pc, "flags", 1);
-                            setField(pc, "color", obj.optInt("profile_color", 0));
-                            long bg = obj.optLong("profile_bg_emoji", 0L);
-                            if (bg != 0L) {
-                                orInt(pc, "flags", 2);
-                                setField(pc, "background_emoji_id", bg);
-                            }
-                        }
+                        user.profile_color = pc;
+                        user.flags2 |= 512;
                     }
                     if (obj.has("emoji_status_id")) {
                         long docId = obj.optLong("emoji_status_id", 0L);
@@ -2192,6 +2192,78 @@ jobs:
                 return changed;
             }
 
+            @SuppressWarnings("unchecked")
+            public static void mergeReactionsIntoTL(int currentAccount, long dialogId, int msgId, Object reactionsObj) {
+                try {
+                    if (reactionsObj == null || msgId <= 0) return;
+                    long myUid = org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId();
+                    String dialogKey = canonicalDialogKey(myUid, dialogId);
+                    int syncId = getSyncIdForLocal(dialogKey, msgId);
+                    String cacheKey = dialogKey + ":" + syncId;
+                    JSONArray arr = REACTION_CACHE.get(cacheKey);
+                    if (arr == null || arr.length() == 0) return;
+                    java.lang.reflect.Field rf = reactionsObj.getClass().getField("results");
+                    ArrayList<TLRPC.ReactionCount> results = (ArrayList<TLRPC.ReactionCount>) rf.get(reactionsObj);
+                    if (results == null) {
+                        results = new ArrayList<>();
+                        rf.set(reactionsObj, results);
+                    }
+                    java.util.LinkedHashMap<String, Integer> counts = new java.util.LinkedHashMap<>();
+                    java.util.Set<String> myChosen = new java.util.HashSet<>();
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject o = arr.optJSONObject(i);
+                        if (o == null) continue;
+                        long docId = o.optLong("document_id", 0L);
+                        String emo = o.optString("emoticon", "").trim();
+                        long uid = o.optLong("user_id", 0L);
+                        String rk = docId != 0L ? ("d:" + docId) : (!emo.isEmpty() ? ("e:" + emo) : null);
+                        if (rk == null) continue;
+                        counts.put(rk, (counts.containsKey(rk) ? counts.get(rk) : 0) + 1);
+                        if (uid == myUid) myChosen.add(rk);
+                    }
+                    int orderIdx = 0;
+                    for (java.util.Map.Entry<String, Integer> entry : counts.entrySet()) {
+                        String rk = entry.getKey();
+                        int cnt = entry.getValue();
+                        boolean chosen = myChosen.contains(rk);
+                        boolean isCustom = rk.startsWith("d:");
+                        long docId = isCustom ? Long.parseLong(rk.substring(2)) : 0L;
+                        String emo = isCustom ? "" : rk.substring(2);
+                        TLRPC.ReactionCount found = null;
+                        for (TLRPC.ReactionCount rc : results) {
+                            if (rc == null || rc.reaction == null) continue;
+                            if (isCustom && rc.reaction instanceof TLRPC.TL_reactionCustomEmoji && ((TLRPC.TL_reactionCustomEmoji) rc.reaction).document_id == docId) {
+                                found = rc; break;
+                            } else if (!isCustom && rc.reaction instanceof TLRPC.TL_reactionEmoji && emo.equals(((TLRPC.TL_reactionEmoji) rc.reaction).emoticon)) {
+                                found = rc; break;
+                            }
+                        }
+                        if (found == null) {
+                            TLRPC.TL_reactionCount rc = new TLRPC.TL_reactionCount();
+                            if (isCustom) {
+                                TLRPC.TL_reactionCustomEmoji ce = new TLRPC.TL_reactionCustomEmoji();
+                                ce.document_id = docId;
+                                rc.reaction = ce;
+                            } else {
+                                TLRPC.TL_reactionEmoji re = new TLRPC.TL_reactionEmoji();
+                                re.emoticon = emo;
+                                rc.reaction = re;
+                            }
+                            rc.count = cnt;
+                            rc.chosen = chosen;
+                            rc.chosen_order = chosen ? orderIdx++ : 0;
+                            results.add(rc);
+                        } else {
+                            found.count = Math.max(found.count, cnt);
+                            if (chosen) {
+                                found.chosen = true;
+                                found.chosen_order = orderIdx++;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+
             public static void applyOrFetchReactionsObj(int currentAccount, long dialogId, org.telegram.messenger.MessageObject msgObj, android.view.View view) {
                 if (msgObj == null || msgObj.messageOwner == null) return;
                 final TLRPC.Message msg = msgObj.messageOwner;
@@ -2492,7 +2564,38 @@ jobs:
             "public TLGen_User getCurrentUser() {\n        synchronized (sync) {\n            if (currentUser != null) {\n                com.orinx.OrinXLocalProfile.applyToUser(currentUser);\n            }\n            return currentUser;\n        }\n    }",
             "UserConfig.getCurrentUser overlay"
         )
+        # 3b. ROOT CAUSE FIX FOR FOLDER GLITCH:
+        # Apply OrinXLocalProfile BEFORE checkPremiumSelf so oldUser.premium & newUser.premium are BOTH true
+        # (prevents infinite true->false->true updatePremium() + dialogFiltersUpdated loop!)
+        replace_once(
+            uc,
+            "public void setCurrentUser(TLGen_User user) {\n        synchronized (sync) {\n            TLGen_User oldUser = currentUser;\n            currentUser = user;\n            clientUserId = user.id;\n            checkPremiumSelf(oldUser, user);\n        }\n    }",
+            "public void setCurrentUser(TLGen_User user) {\n        synchronized (sync) {\n            if (user != null) { com.orinx.OrinXLocalProfile.applyToUser(user); }\n            TLGen_User oldUser = currentUser;\n            currentUser = user;\n            clientUserId = user.id;\n            checkPremiumSelf(oldUser, user);\n        }\n    }",
+            "UserConfig.setCurrentUser (kills folder glitch loop)"
+        )
+        # 3c. MessagesController.updatePremium: never flip premium->false while Local Premium is ON
+        replace_once(
+            mc,
+            "public void updatePremium(boolean premium) {\n        if (dialogFilters.isEmpty()) {\n            return;\n        }",
+            "public void updatePremium(boolean premium) {\n        if (com.orinx.OrinXPreferences.isLocalPremiumEnabled()) { premium = true; }\n        if (dialogFilters.isEmpty()) {\n            return;\n        }",
+            "MessagesController.updatePremium (never lock/reorder folders)"
+        )
+        # 3d. MessagesController.putUser: preserve OrinX colors & premium on fresh server user objects
+        replace_once(
+            mc,
+            "public boolean putUser(TLGen_User user, boolean fromCache, boolean force) {\n        if (user == null) {\n            return false;\n        }",
+            "public boolean putUser(TLGen_User user, boolean fromCache, boolean force) {\n        if (user == null) {\n            return false;\n        }\n        com.orinx.OrinXLocalProfile.applyToUser(user);",
+            "MessagesController.putUser overlay (preserve OrinX colors/premium)"
+        )
 
+        # 3e. Keep all 3 mixed/normal OrinX reactions when Telegram server replies with only the 1st normal reaction
+        replace_once(
+            mc,
+            "getNotificationCenter().postNotificationName(NotificationCenter.didUpdateReactions, dialogId, update.msg_id, update.reactions);",
+            "com.orinx.sync.OrinXRelayClient.mergeReactionsIntoTL(currentAccount, dialogId, update.msg_id, update.reactions);\n                        getNotificationCenter().postNotificationName(NotificationCenter.didUpdateReactions, dialogId, update.msg_id, update.reactions);",
+            "MessagesController.didUpdateReactions OrinX merge",
+            required=False
+        )
         # 4. MessagesController.getUser & getUserFull overlay (verified exact lines 6803 & 7378)
         replace_once(
             mc,
