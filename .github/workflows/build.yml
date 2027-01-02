@@ -866,20 +866,17 @@ jobs:
                         user.profile_color = pc;
                         user.flags2 |= 512;
                     }
-                    if (obj.has("emoji_status_id")) {
-                        long docId = obj.optLong("emoji_status_id", 0L);
+                    long esDocId = obj.optLong("emoji_status_id", obj.optLong("emoji_status_doc_id", 0L));
+                    if (esDocId != 0L) {
                         int until = obj.optInt("emoji_status_until", 0);
-                        if (docId != 0L) {
-                            Object st = newForField(user, "emoji_status", "org.telegram.tlgen.TLGen_EmojiStatus_emojiStatus", "org.telegram.tgnet.TLRPC$TL_emojiStatus");
-                            if (st != null) {
-                                setField(st, "document_id", docId);
-                                if (until > 0) {
-                                    orInt(st, "flags", 1);
-                                    setField(st, "until", until);
-                                }
-                                setField(user, "emoji_status", st);
-                            }
+                        org.telegram.tgnet.TLRPC.TL_emojiStatus st = new org.telegram.tgnet.TLRPC.TL_emojiStatus();
+                        st.document_id = esDocId;
+                        if (until > 0) {
+                            st.flags |= 1;
+                            st.until = until;
                         }
+                        user.emoji_status = st;
+                        user.flags2 |= 512;
                     }
                 } catch (Exception ignored) {}
             }
@@ -910,10 +907,17 @@ jobs:
                             }
                         }
                     }
-                    if (OrinXPreferences.syncBusinessInfo && obj.has("business_tz") && obj.has("business_hours")) {
-                        String tz = obj.optString("business_tz", "");
+                    if (OrinXPreferences.syncBusinessInfo && (obj.has("business_hours") || obj.has("business_hours_json"))) {
+                        String tz = obj.optString("business_tz", "Asia/Yangon");
+                        if (tz == null || tz.isEmpty()) tz = "Asia/Yangon";
                         JSONArray arr = obj.optJSONArray("business_hours");
-                        if (!tz.isEmpty() && arr != null && arr.length() > 0) {
+                        if (arr == null) {
+                            String rawBh = obj.optString("business_hours", obj.optString("business_hours_json", ""));
+                            if (rawBh != null && rawBh.trim().startsWith("[")) {
+                                try { arr = new JSONArray(rawBh); } catch (Throwable ignored) {}
+                            }
+                        }
+                        if (arr != null && arr.length() > 0) {
                             Object wh = newForField(userFull, "business_work_hours", "org.telegram.tlgen.TLGen_BusinessWorkHours_businessWorkHours", "org.telegram.tgnet.tl.TL_account$TL_businessWorkHours");
                             if (wh != null) {
                                 setField(wh, "timezone_id", tz);
@@ -1966,14 +1970,7 @@ jobs:
 
             private static void rebuildMessageObject(Object msgObj, android.view.View view) {
                 if (msgObj == null) return;
-                try { msgObj.getClass().getField("emojiOnlyCount").setInt(msgObj, 0); } catch (Exception ignored) {}
-                try { msgObj.getClass().getField("animatedEmojiCount").setInt(msgObj, 0); } catch (Exception ignored) {}
-                try { msgObj.getClass().getField("type").setInt(msgObj, 0); } catch (Exception ignored) {}
-                try { msgObj.getClass().getField("emojiAnimatedSticker").set(msgObj, null); } catch (Exception ignored) {}
-                try { msgObj.getClass().getField("isEmojiOnly").setBoolean(msgObj, false); } catch (Exception ignored) {}
                 try { msgObj.getClass().getMethod("applyNewText").invoke(msgObj); } catch (Exception ignored) {}
-                try { msgObj.getClass().getMethod("setType").invoke(msgObj); } catch (Exception ignored) {}
-                try { msgObj.getClass().getMethod("resetLayout").invoke(msgObj); } catch (Exception ignored) {}
                 try { msgObj.getClass().getMethod("generateLayout", org.telegram.tlgen.TLGen_User.class).invoke(msgObj, (Object) null); } catch (Exception ignored) {}
                 if (view != null) {
                     try { view.forceLayout(); view.requestLayout(); view.invalidate(); } catch (Exception ignored) {}
