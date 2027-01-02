@@ -661,8 +661,16 @@ jobs:
                 return obj;
             }
 
+            private static final java.util.concurrent.ConcurrentHashMap<Long, Long> LAST_LOCAL_EDIT_MS = new java.util.concurrent.ConcurrentHashMap<>();
+
+            public static boolean isRecentlyEditedLocally(long userId) {
+                Long t = LAST_LOCAL_EDIT_MS.get(userId);
+                return t != null && (System.currentTimeMillis() - t) < 15_000L;
+            }
+
             public static boolean persistRemote(long userId, JSONObject obj) {
                 if (userId == 0L || obj == null) return false;
+                if (isRecentlyEditedLocally(userId)) return false;
                 if (prefs == null && org.telegram.messenger.ApplicationLoader.applicationContext != null) {
                     init(org.telegram.messenger.ApplicationLoader.applicationContext);
                 }
@@ -673,7 +681,7 @@ jobs:
                         JSONObject local = new JSONObject(raw);
                         long localTs = local.optLong("updated_at", 0L);
                         long remoteTs = obj.optLong("updated_at", 0L);
-                        if (localTs > 0L && remoteTs > 0L && localTs > remoteTs) {
+                        if (localTs > 0L && remoteTs > 0L && localTs >= remoteTs) {
                             return false;
                         }
                         boolean changed = false;
@@ -703,6 +711,7 @@ jobs:
 
             private static void saveAndPush(long userId, JSONObject obj) {
                 if (userId == 0L || obj == null) return;
+                LAST_LOCAL_EDIT_MS.put(userId, System.currentTimeMillis());
                 try {
                     obj.put("user_id", userId);
                     obj.put("updated_at", System.currentTimeMillis() / 1000L);
@@ -715,7 +724,22 @@ jobs:
                 }
                 LAST_FETCH_MS.put(userId, System.currentTimeMillis());
                 OrinXSyncManager.putCachedProfile(userId, obj);
-                OrinXSyncManager.pushProfile(obj, null);
+                OrinXSyncManager.pushProfile(obj, (ok, resp) -> {
+                    if (ok && resp != null) {
+                        try {
+                            JSONObject r = new JSONObject(resp);
+                            long serverTs = r.optLong("updated_at", 0L);
+                            if (serverTs > 0L && prefs != null) {
+                                String curRaw = prefs.getString("u_" + userId, null);
+                                if (curRaw != null && !curRaw.isEmpty()) {
+                                    JSONObject cur = new JSONObject(curRaw);
+                                    cur.put("updated_at", serverTs);
+                                    prefs.edit().putString("u_" + userId, cur.toString()).commit();
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                });
             }
 
             public static void saveNameColor(long userId, int color, long bgEmojiId, boolean enabled) {
@@ -1002,7 +1026,7 @@ jobs:
                     try {
                         if (!OrinXPreferences.syncEnabled || !isConfigured()) return;
                         List<Long> batch = new ArrayList<>();
-                        if (LAST_SELF_ID > 1000L) batch.add(LAST_SELF_ID);
+                        if (LAST_SELF_ID > 1000L && !com.orinx.OrinXLocalProfile.isRecentlyEditedLocally(LAST_SELF_ID)) batch.add(LAST_SELF_ID);
                         long cutoff = System.currentTimeMillis() - 10 * 60 * 1000L;
                         for (Map.Entry<Long, Long> e : TRACKED_USERS.entrySet()) {
                             if (batch.size() >= 30) break;
