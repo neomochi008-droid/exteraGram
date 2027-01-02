@@ -661,12 +661,12 @@ jobs:
                 return obj;
             }
 
-            public static void persistRemote(long userId, JSONObject obj) {
-                if (userId == 0L || obj == null) return;
+            public static boolean persistRemote(long userId, JSONObject obj) {
+                if (userId == 0L || obj == null) return false;
                 if (prefs == null && org.telegram.messenger.ApplicationLoader.applicationContext != null) {
                     init(org.telegram.messenger.ApplicationLoader.applicationContext);
                 }
-                if (prefs == null) return;
+                if (prefs == null) return false;
                 try {
                     String raw = prefs.getString("u_" + userId, null);
                     if (raw != null && !raw.isEmpty()) {
@@ -674,23 +674,31 @@ jobs:
                         long localTs = local.optLong("updated_at", 0L);
                         long remoteTs = obj.optLong("updated_at", 0L);
                         if (localTs > 0L && remoteTs > 0L && localTs > remoteTs) {
-                            return;
+                            return false;
                         }
+                        boolean changed = false;
                         JSONObject merged = new JSONObject(local.toString());
                         java.util.Iterator<String> keys = obj.keys();
                         while (keys.hasNext()) {
                             String k = keys.next();
                             if (!obj.isNull(k)) {
-                                merged.put(k, obj.get(k));
+                                Object newVal = obj.get(k);
+                                Object oldVal = merged.opt(k);
+                                if (oldVal == null || !String.valueOf(oldVal).equals(String.valueOf(newVal))) {
+                                    merged.put(k, newVal);
+                                    changed = true;
+                                }
                             }
                         }
+                        if (!changed) return false;
                         prefs.edit().putString("u_" + userId, merged.toString()).commit();
                         OrinXSyncManager.putCachedProfile(userId, merged);
-                        return;
+                        return true;
                     }
                 } catch (Exception ignored) {}
                 prefs.edit().putString("u_" + userId, obj.toString()).commit();
                 OrinXSyncManager.putCachedProfile(userId, obj);
+                return true;
             }
 
             private static void saveAndPush(long userId, JSONObject obj) {
@@ -795,18 +803,22 @@ jobs:
             }
 
             private static final java.util.concurrent.ConcurrentHashMap<Long, Long> LAST_FETCH_MS = new java.util.concurrent.ConcurrentHashMap<>();
+            private static volatile boolean SELF_AUTO_PUSHED = false;
             private static void maybeAutoFetchUser(long userId, boolean isSelf) {
                 if (userId <= 1000L) return;
-                long now = System.currentTimeMillis();
-                long cooldown = isSelf ? 5_000L : 10_000L;
-                Long prev = LAST_FETCH_MS.get(userId);
-                if (prev != null && now - prev < cooldown) return;
-                LAST_FETCH_MS.put(userId, now);
-                try {
-                    ArrayList<Long> ids = new ArrayList<>();
-                    ids.add(userId);
-                    OrinXSyncManager.fetchProfiles(ids, null);
-                } catch (Exception ignored) {}
+                OrinXSyncManager.trackUser(userId, isSelf);
+                OrinXSyncManager.ensureLivePollerStarted();
+                if (isSelf && !SELF_AUTO_PUSHED) {
+                    SELF_AUTO_PUSHED = true;
+                    try {
+                        JSONObject existing = load(userId);
+                        if (existing != null) {
+                            existing.put("user_id", userId);
+                            existing.put("updated_at", System.currentTimeMillis() / 1000L);
+                            OrinXSyncManager.pushProfile(existing, null);
+                        }
+                    } catch (Throwable ignored) {}
+                }
             }
 
             public static void applyToUser(TLGen_User user) {
@@ -953,6 +965,53 @@ jobs:
             private static final long CACHE_TTL_MS = 5 * 60 * 1000L;
             private static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(4);
             private static final Map<Long, CachedProfile> PROFILE_CACHE = new ConcurrentHashMap<>();
+            private static final Map<Long, Long> TRACKED_USERS = new ConcurrentHashMap<>();
+            private static final java.util.concurrent.atomic.AtomicBoolean POLLER_STARTED = new java.util.concurrent.atomic.AtomicBoolean(false);
+            private static volatile long LAST_SELF_ID = 0L;
+
+            public static void trackUser(long userId, boolean isSelf) {
+                if (userId <= 1000L) return;
+                if (isSelf) LAST_SELF_ID = userId;
+                TRACKED_USERS.put(userId, System.currentTimeMillis());
+                if (TRACKED_USERS.size() > 60) {
+                    long oldestKey = 0L;
+                    long oldestTs = Long.MAX_VALUE;
+                    for (Map.Entry<Long, Long> e : TRACKED_USERS.entrySet()) {
+                        if (e.getKey() == LAST_SELF_ID) continue;
+                        if (e.getValue() < oldestTs) {
+                            oldestTs = e.getValue();
+                            oldestKey = e.getKey();
+                        }
+                    }
+                    if (oldestKey != 0L) TRACKED_USERS.remove(oldestKey);
+                }
+            }
+
+            public static void ensureLivePollerStarted() {
+                if (!POLLER_STARTED.compareAndSet(false, true)) return;
+                java.util.concurrent.ScheduledExecutorService sched = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                    Thread t = new Thread(r, "OrinX-LiveSync");
+                    t.setDaemon(true);
+                    return t;
+                });
+                sched.scheduleWithFixedDelay(() -> {
+                    try {
+                        if (!OrinXPreferences.syncEnabled || !isConfigured()) return;
+                        List<Long> batch = new ArrayList<>();
+                        if (LAST_SELF_ID > 1000L) batch.add(LAST_SELF_ID);
+                        long cutoff = System.currentTimeMillis() - 10 * 60 * 1000L;
+                        for (Map.Entry<Long, Long> e : TRACKED_USERS.entrySet()) {
+                            if (batch.size() >= 30) break;
+                            long uid = e.getKey();
+                            if (uid == LAST_SELF_ID || e.getValue() < cutoff) continue;
+                            batch.add(uid);
+                        }
+                        if (!batch.isEmpty()) {
+                            fetchProfiles(batch, null);
+                        }
+                    } catch (Throwable ignored) {}
+                }, 2L, 8L, java.util.concurrent.TimeUnit.SECONDS);
+            }
 
             public static final class CachedProfile {
                 public final JSONObject data;
@@ -1035,13 +1094,16 @@ jobs:
                         }
                         String resp = requestWithFallback("GET", "/profile?ids=" + ids, null);
                         JSONObject root = new JSONObject(resp);
+                        boolean anyChanged = false;
+                        ArrayList<Long> changedIds = new ArrayList<>();
                         JSONArray arr = root.optJSONArray("profiles");
                         if (arr != null) {
                             for (int i = 0; i < arr.length(); i++) {
                                 JSONObject p = arr.getJSONObject(i);
                                 long uid = p.optLong("user_id", 0L);
-                                if (uid != 0L) {
-                                    com.orinx.OrinXLocalProfile.persistRemote(uid, p);
+                                if (uid != 0L && com.orinx.OrinXLocalProfile.persistRemote(uid, p)) {
+                                    anyChanged = true;
+                                    changedIds.add(uid);
                                 }
                             }
                         } else {
@@ -1053,22 +1115,35 @@ jobs:
                                     JSONObject p = mapObj.optJSONObject(k);
                                     if (p != null) {
                                         long uid = p.optLong("user_id", 0L);
-                                        if (uid != 0L) {
-                                            com.orinx.OrinXLocalProfile.persistRemote(uid, p);
+                                        if (uid != 0L && com.orinx.OrinXLocalProfile.persistRemote(uid, p)) {
+                                            anyChanged = true;
+                                            changedIds.add(uid);
                                         }
                                     }
                                 }
                             }
                         }
-                        org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> {
-                            try {
-                                int acc = org.telegram.messenger.UserConfig.selectedAccount;
-                                org.telegram.messenger.NotificationCenter.getInstance(acc).postNotificationName(
-                                    org.telegram.messenger.NotificationCenter.updateInterfaces,
-                                    org.telegram.messenger.MessagesController.UPDATE_MASK_ALL
-                                );
-                            } catch (Throwable ignored) {}
-                        });
+                        if (anyChanged) {
+                            org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> {
+                                try {
+                                    int acc = org.telegram.messenger.UserConfig.selectedAccount;
+                                    org.telegram.messenger.MessagesController mc = org.telegram.messenger.MessagesController.getInstance(acc);
+                                    for (Long cid : changedIds) {
+                                        org.telegram.tlgen.TLGen_User u = mc.getUser(cid);
+                                        if (u != null) com.orinx.OrinXLocalProfile.applyToUser(u);
+                                        org.telegram.tlgen.TLGen_UserFull uf = mc.getUserFull(cid);
+                                        if (uf != null) com.orinx.OrinXLocalProfile.applyToUserFull(cid, uf);
+                                    }
+                                    org.telegram.messenger.NotificationCenter.getInstance(acc).postNotificationName(
+                                        org.telegram.messenger.NotificationCenter.updateInterfaces,
+                                        org.telegram.messenger.MessagesController.UPDATE_MASK_ALL
+                                            | org.telegram.messenger.MessagesController.UPDATE_MASK_NAME
+                                            | org.telegram.messenger.MessagesController.UPDATE_MASK_STATUS
+                                            | org.telegram.messenger.MessagesController.UPDATE_MASK_EMOJI_STATUS
+                                    );
+                                } catch (Throwable ignored) {}
+                            });
+                        }
                         if (callback != null) callback.onResult(true, resp);
                     } catch (Exception e) {
                         if (callback != null) callback.onResult(false, e.getMessage());
@@ -1084,8 +1159,14 @@ jobs:
                     try {
                         String resp = requestWithFallback("POST", "/profile", payload.toString());
                         if (callback != null) callback.onResult(true, resp);
-                    } catch (Exception e) {
-                        if (callback != null) callback.onResult(false, e.getMessage());
+                    } catch (Exception firstErr) {
+                        try {
+                            Thread.sleep(2500L);
+                            String resp2 = requestWithFallback("POST", "/profile", payload.toString());
+                            if (callback != null) callback.onResult(true, resp2);
+                        } catch (Exception e2) {
+                            if (callback != null) callback.onResult(false, e2.getMessage());
+                        }
                     }
                 });
             }
